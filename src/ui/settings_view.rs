@@ -613,23 +613,50 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
 
         ui.add_space(SPACE_XS);
 
-        if ui
-            .checkbox(
-                &mut app.config.live_typing,
-                "Live Typing — stream words directly at the focused cursor as you speak",
-            )
-            .changed()
-        {
-            changed = true;
-        }
-        if app.config.live_typing {
-            ui.label(
-                RichText::new(
-                    "Note: Live Typing streams in real time when no OS modifiers (Ctrl/Alt/Super) are held — works best in Toggle mode or with a modifier-free shortcut (e.g. F9).",
+        let live_typing_blocked_by_ptt = app.config.hotkey_mode == HotkeyMode::PushToTalk
+            && (app.config.shortcut.ctrl
+                || app.config.shortcut.alt
+                || app.config.shortcut.super_key);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut app.config.live_typing,
+                    "Live Typing — stream words left-to-right at the focused cursor as you speak",
                 )
-                .size(TYPE_XS)
-                .color(t.muted_fg),
-            );
+                .changed()
+            {
+                changed = true;
+            }
+            if app.config.live_typing && live_typing_blocked_by_ptt {
+                pill_badge(
+                    ui,
+                    "Inactive in Push-to-Talk with Ctrl/Alt/Super",
+                    t.warning_bg,
+                    t.warning,
+                    Some(t.warning),
+                );
+            }
+        });
+        if app.config.live_typing && live_typing_blocked_by_ptt {
+            ui.add_space(SPACE_XS);
+            Frame::new()
+                .fill(t.warning_bg)
+                .stroke(Stroke::new(1.0_f32, t.warning))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        draw_icon(ui, 14.0, IconKind::Alert, t.warning);
+                        ui.label(
+                            RichText::new(
+                                "Live Typing cannot stream while Ctrl, Alt, or Super is held in Push-to-Talk mode (text will inject on release). Switch to Toggle mode or use a modifier-free key like Pause or F9 to enable live cursor streaming.",
+                            )
+                            .size(TYPE_XS)
+                            .color(t.warning),
+                        );
+                    });
+                });
         }
 
         ui.add_space(SPACE_SM);

@@ -1,17 +1,88 @@
-/// Computes the minimal `(backspaces, suffix_to_type)` edit to transform `already_typed`
-/// into `target` in place at the cursor.
-pub fn compute_live_diff<'a>(already_typed: &str, target: &'a str) -> (usize, &'a str) {
-    let mut common_chars = 0usize;
-    let mut common_bytes = 0usize;
-    for (a, b) in already_typed.chars().zip(target.chars()) {
-        if a != b {
+/// Computes strictly left-to-right append-only text to type for newly stabilized interim words.
+///
+/// A word at index `i >= already_typed.len()` is considered stable when:
+/// 1. At least one following word exists (`i + 1 < cur_words.len()`), so word `i` is no longer mid-speech.
+/// 2. `prev_words[i]` matched `cur_words[i]` (case-insensitively), confirming TinyASR settled on it.
+///
+/// Returns `(append_text, newly_typed_words)` — never emits backspaces, preventing text flickering.
+pub fn compute_stable_append(
+    already_typed: &[String],
+    prev_words: &[String],
+    cur_text: &str,
+) -> (String, Vec<String>) {
+    let cur_words: Vec<&str> = cur_text.split_whitespace().collect();
+    let mut out = String::new();
+    let mut added = Vec::new();
+    let mut idx = already_typed.len();
+
+    while idx + 1 < cur_words.len() {
+        let cur = cur_words[idx];
+        let confirmed = prev_words
+            .get(idx)
+            .is_some_and(|p| p.eq_ignore_ascii_case(cur));
+        if !confirmed {
             break;
         }
-        common_chars += 1;
-        common_bytes += b.len_utf8();
+        if !already_typed.is_empty() || !added.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(cur);
+        added.push(cur.to_string());
+        idx += 1;
     }
-    let backspaces = already_typed.chars().count().saturating_sub(common_chars);
-    (backspaces, &target[common_bytes..])
+
+    (out, added)
+}
+
+/// Computes the strictly left-to-right remainder to append when TinyASR commits a finalized phrase
+/// after `already_typed` words were already streamed in place.
+///
+/// Never backspaces or deletes existing text. If the last already-typed word only gained trailing
+/// punctuation (e.g. `"test"` -> `"test."`), appends just the punctuation suffix.
+pub fn compute_commit_remainder(
+    already_typed: &[String],
+    final_text: &str,
+    trailing_space: bool,
+) -> String {
+    let final_words: Vec<&str> = final_text.split_whitespace().collect();
+    if final_words.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+
+    if already_typed.is_empty() {
+        out.push_str(&final_words.join(" "));
+    } else {
+        // Check if the last already-typed word gained trailing punctuation in the final commit.
+        let typed_len = already_typed.len();
+        if let (Some(last_typed), Some(&corresponding)) =
+            (already_typed.last(), final_words.get(typed_len - 1))
+        {
+            if corresponding.len() > last_typed.len()
+                && corresponding
+                    .get(..last_typed.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(last_typed))
+            {
+                let suffix = &corresponding[last_typed.len()..];
+                if suffix.chars().all(|c| !c.is_alphanumeric()) {
+                    out.push_str(suffix);
+                }
+            }
+        }
+
+        if final_words.len() > typed_len {
+            for &word in &final_words[typed_len..] {
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+    }
+
+    if trailing_space && (!out.is_empty() || !already_typed.is_empty()) {
+        out.push(' ');
+    }
+    out
 }
 
 #[cfg(target_os = "linux")]
@@ -702,24 +773,33 @@ mod tests {
     }
 
     #[test]
-    fn compute_live_diff_handles_append_correction_and_noop() {
-        assert_eq!(crate::injector::compute_live_diff("", "hello"), (0, "hello"));
-        assert_eq!(
-            crate::injector::compute_live_diff("hello wor", "hello world"),
-            (0, "ld")
-        );
-        assert_eq!(
-            crate::injector::compute_live_diff("hello world", "hello world"),
-            (0, "")
-        );
-        assert_eq!(
-            crate::injector::compute_live_diff("hello worl", "Hello world. "),
-            (10, "Hello world. ")
-        );
-        assert_eq!(
-            crate::injector::compute_live_diff("cat sat", "cat ran"),
-            (3, "ran")
-        );
+    fn stable_append_and_commit_remainder_are_strictly_left_to_right() {
+        let mut typed: Vec<String> = Vec::new();
+        let prev1: Vec<String> = vec!["hello".into()];
+        let (out1, added1) = crate::injector::compute_stable_append(&typed, &prev1, "hello world");
+        assert_eq!(out1, "hello");
+        assert_eq!(added1, vec!["hello"]);
+        typed.extend(added1);
+
+        // Capitalization change at word 0 ("hello" -> "Hello") must NOT retype or flicker;
+        // only newly confirmed word 1 ("world") is appended.
+        let prev2: Vec<String> = vec!["hello".into(), "world".into()];
+        let (out2, added2) =
+            crate::injector::compute_stable_append(&typed, &prev2, "Hello world today");
+        assert_eq!(out2, " world");
+        assert_eq!(added2, vec!["world"]);
+        typed.extend(added2);
+
+        // Final commit appends only remaining word + punctuation + trailing space.
+        let rem =
+            crate::injector::compute_commit_remainder(&typed, "Hello world today.", true);
+        assert_eq!(rem, " today. ");
+
+        // If all words were already typed and only final period was added, append just ". ".
+        let typed_all = vec!["hello".into(), "world".into()];
+        let rem_punct =
+            crate::injector::compute_commit_remainder(&typed_all, "Hello world.", true);
+        assert_eq!(rem_punct, ". ");
     }
 }
 }

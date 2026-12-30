@@ -23,6 +23,11 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib
 import cairo
+try:
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+except Exception:
+    Atspi = None
 
 PILL_W = 420
 PILL_H = 50
@@ -57,6 +62,66 @@ class PillHud(Gtk.Window):
         self.connect("draw", self.on_draw)
         GLib.timeout_add(33, self.on_tick)
 
+    def _monitor_from_atspi(self, display):
+        if Atspi is None:
+            return None
+        try:
+            desktop = Atspi.get_desktop(0)
+            if desktop is None:
+                return None
+            # Prefer a window whose app is NOT Vocalize and has ACTIVE state.
+            candidates = []
+            for i in range(desktop.get_child_count()):
+                app = desktop.get_child_at_index(i)
+                if app is None:
+                    continue
+                app_name = (app.get_name() or "").lower()
+                if "vocalize" in app_name:
+                    continue
+                for j in range(app.get_child_count()):
+                    win = app.get_child_at_index(j)
+                    if win is None:
+                        continue
+                    st = win.get_state_set()
+                    if not st.contains(Atspi.StateType.ACTIVE):
+                        continue
+                    comp = win.get_component_iface()
+                    if comp is None:
+                        continue
+                    ext = comp.get_extents(Atspi.CoordType.SCREEN)
+                    if ext.width <= 20 or ext.height <= 20:
+                        continue
+                    candidates.append(ext)
+
+            if not candidates:
+                return None
+
+            # Use the last active window (most recently focused in AT-SPI order).
+            ext = candidates[-1]
+            # If global screen coordinates are non-zero (X11), look up directly by center.
+            if ext.x != 0 or ext.y != 0:
+                mon = display.get_monitor_at_point(
+                    int(ext.x + ext.width // 2), int(ext.y + ext.height // 2)
+                )
+                if mon is not None:
+                    return mon
+
+            # On GNOME Wayland, Atspi reports surface-local (0, 0, w, h); match by monitor size.
+            best_mon = None
+            best_diff = 10**9
+            for idx in range(display.get_n_monitors()):
+                m = display.get_monitor(idx)
+                g = m.get_geometry()
+                diff = abs(g.width - ext.width) + abs(g.height - ext.height)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_mon = m
+            if best_mon is not None and best_diff <= 200:
+                return best_mon
+        except Exception:
+            pass
+        return None
+
     def pick_target_monitor(self, display):
         # 1. If a real X11/XWayland window has focus (ignore Mutter's 1x1 guard window),
         #    follow that focused window's monitor.
@@ -75,7 +140,13 @@ class PillHud(Gtk.Window):
             except Exception:
                 pass
 
-        # 2. Otherwise (e.g., native Wayland window focused), use the monitor under the pointer.
+        # 2. On GNOME Wayland where native Wayland windows hide from X11 _NET_ACTIVE_WINDOW,
+        #    query AT-SPI2 for the active window's screen/monitor.
+        mon = self._monitor_from_atspi(display)
+        if mon is not None:
+            return mon
+
+        # 3. Otherwise use the monitor under the pointer.
         try:
             seat = display.get_default_seat()
             if seat is not None:
@@ -88,7 +159,7 @@ class PillHud(Gtk.Window):
         except Exception:
             pass
 
-        # 3. Fallback to primary monitor / monitor 0.
+        # 4. Fallback to primary monitor / monitor 0.
         mon = display.get_primary_monitor()
         if mon is None and display.get_n_monitors() > 0:
             mon = display.get_monitor(0)

@@ -2,7 +2,7 @@ use crate::asr::{DictationConfig, DictationHandle};
 use crate::config::{AppConfig, AppPaths};
 use crate::hotkey::HotkeyListener;
 use crate::hud::PillHudProcess;
-use crate::injector::{TextInjector, compute_live_diff};
+use crate::injector::{TextInjector, compute_commit_remainder, compute_stable_append};
 use crate::models::ModelManager;
 use crate::theme;
 use crate::types::{
@@ -182,9 +182,10 @@ fn supervisor_loop(
     let mut active_target = DictationTarget::Playground;
     let mut dictation_handle: Option<DictationHandle> = None;
     let mut hotkey_paused = false;
-    let mut pending_injections: VecDeque<(usize, String)> = VecDeque::new();
+    let mut pending_injections: VecDeque<String> = VecDeque::new();
     let mut session_committed = String::new();
-    let mut live_typed = String::new();
+    let mut live_typed_words: Vec<String> = Vec::new();
+    let mut prev_interim_words: Vec<String> = Vec::new();
 
     let start_session = |target: DictationTarget,
                          config: &AppConfig,
@@ -303,6 +304,14 @@ fn supervisor_loop(
                             Ordering::Relaxed,
                         );
                         config = new_cfg;
+                        let ptt_mod = config.hotkey_mode == HotkeyMode::PushToTalk
+                            && (config.shortcut.ctrl
+                                || config.shortcut.alt
+                                || config.shortcut.super_key);
+                        if config.live_typing && !ptt_mod {
+                            let dark = theme::resolve_dark_mode(config.theme, None);
+                            hud.set_state(DictationState::Idle, dark);
+                        }
                     }
                     Ok(ControllerCommand::SetHotkeyPaused(paused)) => {
                         hotkey_paused = paused;
@@ -368,19 +377,30 @@ fn supervisor_loop(
             }
             recv(transcript_rx) -> msg => {
                 if let Ok(ev) = msg {
+                    let live_typing_active = config.live_typing
+                        && !(config.hotkey_mode == HotkeyMode::PushToTalk
+                            && (config.shortcut.ctrl
+                                || config.shortcut.alt
+                                || config.shortcut.super_key));
+                    let show_hud = !live_typing_active;
+
                     match &ev {
                         TranscriptEvent::StateChanged(state) => {
                             dictation_state = *state;
                             if *state == DictationState::LoadingModel {
                                 session_committed.clear();
-                                live_typed.clear();
+                                live_typed_words.clear();
+                                prev_interim_words.clear();
                             } else if *state == DictationState::Idle {
                                 dictation_handle = None;
                                 session_committed.clear();
-                                live_typed.clear();
+                                live_typed_words.clear();
+                                prev_interim_words.clear();
                             }
                             let dark = theme::resolve_dark_mode(config.theme, None);
-                            hud.set_state(*state, dark);
+                            if show_hud || *state == DictationState::Idle {
+                                hud.set_state(*state, dark);
+                            }
                         }
                         TranscriptEvent::Interim(text) => {
                             let interim = text.trim();
@@ -391,13 +411,13 @@ fn supervisor_loop(
                             } else {
                                 format!("{session_committed} {interim}")
                             };
-                            if !combined.is_empty() {
+                            if show_hud && !combined.is_empty() {
                                 let wc = combined.split_whitespace().count();
                                 hud.set_text(&combined, wc);
                             }
 
-                            // Live Typing: stream interim ASCII words directly at cursor when no
-                            // OS modifier (Ctrl/Alt/Super) is currently held.
+                            // Strictly left-to-right append-only Live Typing (zero backspaces /
+                            // zero flickering) when enabled and no OS modifiers are held.
                             if config.live_typing
                                 && active_target == DictationTarget::SystemWide
                                 && !interim.is_empty()
@@ -405,19 +425,30 @@ fn supervisor_loop(
                                 && !modifiers_held.load(Ordering::Relaxed)
                                 && pending_injections.is_empty()
                             {
-                                let (bs, suffix) = compute_live_diff(&live_typed, interim);
-                                if bs > 0 || !suffix.is_empty() {
-                                    if injector
-                                        .apply_live_diff(bs, suffix, &modifiers_held)
+                                let (append_text, added_words) = compute_stable_append(
+                                    &live_typed_words,
+                                    &prev_interim_words,
+                                    interim,
+                                );
+                                if !append_text.is_empty()
+                                    && injector
+                                        .inject_text(
+                                            &append_text,
+                                            config.injection_mode,
+                                            &modifiers_held,
+                                        )
                                         .is_ok()
-                                    {
-                                        live_typed = interim.to_string();
-                                    }
+                                {
+                                    live_typed_words.extend(added_words);
                                 }
+                                prev_interim_words =
+                                    interim.split_whitespace().map(str::to_string).collect();
                             }
                         }
                         TranscriptEvent::AudioLevel(level) => {
-                            hud.set_level(*level);
+                            if show_hud {
+                                hud.set_level(*level);
+                            }
                         }
                         TranscriptEvent::Commit(text) => {
                             let trimmed = text.trim();
@@ -426,27 +457,25 @@ fn supervisor_loop(
                                     session_committed.push(' ');
                                 }
                                 session_committed.push_str(trimmed);
-                                let wc = session_committed.split_whitespace().count();
-                                hud.set_text(&session_committed, wc);
+                                if show_hud {
+                                    let wc = session_committed.split_whitespace().count();
+                                    hud.set_text(&session_committed, wc);
+                                }
                             }
                             if !trimmed.is_empty() && active_target == DictationTarget::SystemWide {
-                                let payload = if config.trailing_space {
-                                    format!("{trimmed} ")
-                                } else {
-                                    trimmed.to_string()
-                                };
-                                if !live_typed.is_empty() && payload.is_ascii() {
-                                    let (bs, suffix) = compute_live_diff(&live_typed, &payload);
-                                    let suffix_owned = suffix.to_string();
-                                    live_typed.clear();
-                                    if bs > 0 || !suffix_owned.is_empty() {
-                                        pending_injections.push_back((bs, suffix_owned));
-                                    }
-                                } else {
-                                    let bs = live_typed.chars().count();
-                                    live_typed.clear();
-                                    pending_injections.push_back((bs, payload));
+                                let remainder = compute_commit_remainder(
+                                    &live_typed_words,
+                                    trimmed,
+                                    config.trailing_space,
+                                );
+                                live_typed_words.clear();
+                                prev_interim_words.clear();
+                                if !remainder.is_empty() {
+                                    pending_injections.push_back(remainder);
                                 }
+                            } else {
+                                live_typed_words.clear();
+                                prev_interim_words.clear();
                             }
                         }
                         _ => {}
@@ -457,40 +486,23 @@ fn supervisor_loop(
             default(Duration::from_millis(20)) => {}
         }
 
-        // Flush all queued system-wide edits once Ctrl/Alt/Super are released.
+        // Flush all queued system-wide text as one combined payload once Ctrl/Alt/Super are released.
         if !pending_injections.is_empty() && !modifiers_held.load(Ordering::Relaxed) {
             wait_for_modifiers_released(&modifiers_held, Duration::from_millis(200));
             if !modifiers_held.load(Ordering::Relaxed) {
-                while let Some((bs, text)) = pending_injections.pop_front() {
-                    if bs > 0 {
-                        if let Err(err) = injector.apply_live_diff(bs, &text, &modifiers_held) {
-                            warn!("System-wide live diff injection failed: {err:#}");
-                            let _ = event_tx.send(ControllerEvent::Notice {
-                                message: format!("Text injection failed: {err}"),
-                                is_error: true,
-                            });
-                        }
-                    } else if !text.is_empty() {
-                        // Coalesce consecutive plain-append chunks into one payload.
-                        let mut combined = text;
-                        while let Some((next_bs, _)) = pending_injections.front() {
-                            if *next_bs == 0 {
-                                if let Some((_, next_text)) = pending_injections.pop_front() {
-                                    combined.push_str(&next_text);
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        if let Err(err) =
-                            injector.inject_text(&combined, config.injection_mode, &modifiers_held)
-                        {
-                            warn!("System-wide text injection failed: {err:#}");
-                            let _ = event_tx.send(ControllerEvent::Notice {
-                                message: format!("Text injection failed: {err}"),
-                                is_error: true,
-                            });
-                        }
+                let mut combined = String::new();
+                while let Some(part) = pending_injections.pop_front() {
+                    combined.push_str(&part);
+                }
+                if !combined.is_empty() {
+                    if let Err(err) =
+                        injector.inject_text(&combined, config.injection_mode, &modifiers_held)
+                    {
+                        warn!("System-wide text injection failed: {err:#}");
+                        let _ = event_tx.send(ControllerEvent::Notice {
+                            message: format!("Text injection failed: {err}"),
+                            is_error: true,
+                        });
                     }
                 }
             }
