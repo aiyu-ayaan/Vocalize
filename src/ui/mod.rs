@@ -1214,7 +1214,7 @@ impl eframe::App for VocalizeApp {
             .frame(Frame::new().fill(p.sheet).inner_margin(margin))
             .show(ctx, |ui| match self.active_section {
                 NavSection::Playground => playground::show(self, ui, &p),
-                NavSection::Models => models_view::show(self, ui, &t),
+                NavSection::Models => models_view::show(self, ui, &p),
                 NavSection::Settings => settings_view::show(self, ui, &t),
             });
 
