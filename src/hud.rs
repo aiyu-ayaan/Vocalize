@@ -30,18 +30,19 @@ try:
 except Exception:
     Atspi = None
 
-PILL_W = 520
-PILL_H = 54
-LEVELS = 40
+PILL_W = 460
+PILL_H = 52
+LEVELS = 14
+BAR_STEP = 6.0
 
 # Same colours as Palette in src/ui/kit.rs.
 def rgb(h):
     return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
-LIGHT = {"sheet": rgb("EDF3E9"), "rule": rgb("B4C8B3"), "soft": rgb("43564A"),
-         "pen": rgb("2340A6"), "red": rgb("BE1E2D")}
-DARK = {"sheet": rgb("172B22"), "rule": rgb("355043"), "soft": rgb("A3B9A9"),
-        "pen": rgb("A9BCFF"), "red": rgb("C42B37")}
+LIGHT = {"page": rgb("FFFFFF"), "line": rgb("D5D9E1"), "raised": rgb("DCE0E8"), "ink": rgb("1C1E24"),
+         "soft": rgb("4E5461"), "accent": rgb("1754B8"), "red": rgb("CC2B37")}
+DARK = {"page": rgb("24262C"), "line": rgb("40444E"), "raised": rgb("3A3E47"), "ink": rgb("F2F3F5"),
+        "soft": rgb("B9BEC9"), "accent": rgb("8CBAFF"), "red": rgb("D12F3B")}
 BOTTOM_MARGIN = 52
 
 class PillHud(Gtk.Window):
@@ -69,7 +70,6 @@ class PillHud(Gtk.Window):
         self.levels = [0.0] * LEVELS
         self.placed_at = 0.0
         self.dark = True
-        self.t0 = time.monotonic()
 
         self.connect("draw", self.on_draw)
         GLib.timeout_add(33, self.on_tick)
@@ -227,13 +227,18 @@ class PillHud(Gtk.Window):
 
     def layout(self, cr, text, size):
         layout = PangoCairo.create_layout(cr)
-        layout.set_font_description(
-            Pango.FontDescription(f"Gentium Book Plus, Gentium, Serif {size}"))
+        layout.set_font_description(Pango.FontDescription(f"Inter, Sans Medium {size}"))
         layout.set_text(text, -1)
         return layout
 
+    def bar(self, cr, x, height):
+        cr.move_to(x, (PILL_H - height) / 2.0)
+        cr.line_to(x, (PILL_H + height) / 2.0)
+        cr.stroke()
+
     def on_draw(self, widget, cr):
-        w, h, r = float(PILL_W), float(PILL_H), 6.0
+        w, h = float(PILL_W), float(PILL_H)
+        r = h / 2.0 - 1.0
         c = DARK if self.dark else LIGHT
         listening = self.state == "listening"
 
@@ -242,70 +247,67 @@ class PillHud(Gtk.Window):
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
-        # A slip of the same paper as the main window
         cr.new_sub_path()
-        cr.arc(w - r - 1, r + 1, r, -math.pi / 2, 0)
-        cr.arc(w - r - 1, h - r - 1, r, 0, math.pi / 2)
-        cr.arc(r + 1, h - r - 1, r, math.pi / 2, math.pi)
-        cr.arc(r + 1, r + 1, r, math.pi, 3 * math.pi / 2)
+        cr.arc(w - r - 1, h / 2.0, r, -math.pi / 2, math.pi / 2)
+        cr.arc(r + 1, h / 2.0, r, math.pi / 2, 3 * math.pi / 2)
         cr.close_path()
-        cr.set_source_rgb(*c["sheet"])
+        cr.set_source_rgb(*c["page"])
         cr.fill_preserve()
-        cr.set_source_rgb(*c["rule"])
+        cr.set_source_rgb(*c["line"])
         cr.set_line_width(1.0)
         cr.stroke()
 
-        # Margin rule: red and thick only while the microphone records
-        cr.set_source_rgb(*(c["red"] if listening else c["soft"]))
-        cr.set_line_width(4.0 if listening else 1.0)
-        cr.move_to(16.0, 1.5)
-        cr.line_to(16.0, h - 1.5)
+        # Microphone badge: red only while recording, as in the sidebar
+        cx, cy = h / 2.0, h / 2.0
+        if listening:
+            cr.arc(cx, cy, 17.0 + self.levels[-1] * 6.0, 0, 2 * math.pi)
+            cr.set_source_rgba(*c["red"], 0.35)
+            cr.fill()
+        cr.arc(cx, cy, 17.0, 0, 2 * math.pi)
+        cr.set_source_rgb(*(c["red"] if listening else c["raised"]))
+        cr.fill()
+        cr.set_source_rgb(*((1, 1, 1) if listening else c["ink"]))
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(6.0)
+        cr.move_to(cx, cy - 5.0)
+        cr.line_to(cx, cy)
+        cr.stroke()
+        cr.set_line_width(1.8)
+        cr.arc(cx, cy, 6.0, 0, math.pi)
+        cr.stroke()
+        cr.move_to(cx, cy + 6.0)
+        cr.line_to(cx, cy + 9.0)
         cr.stroke()
 
-        right = w - 16.0
+        right = w - 22.0
+        if listening:
+            cr.set_source_rgb(*c["accent"])
+            cr.set_line_width(3.5)
+            for level in reversed(self.levels):
+                self.bar(cr, right, 0.5 + level * 26.0)
+                right -= BAR_STEP
+            right -= 8.0
         if self.words > 0:
-            count = self.layout(cr, str(self.words), 11)
+            count = self.layout(cr, str(self.words), 10)
             cw, ch = count.get_pixel_size()
-            right -= cw
             cr.set_source_rgb(*c["soft"])
-            cr.move_to(right, (h - ch) / 2.0)
+            cr.move_to(right - cw, (h - ch) / 2.0)
             PangoCairo.show_layout(cr, count)
-            right -= 12.0
+            right -= cw + 12.0
 
         text = " ".join(self.text.split())
         waiting = {"listening": "Listening", "loading": "Loading voice model"}
-        label = self.layout(cr, text or waiting.get(self.state, "Finishing"), 14)
-        left = 30.0
-        room = right - left - (96.0 if listening else 0.0)
-        if label.get_pixel_size()[0] > room:
+        label = self.layout(cr, text or waiting.get(self.state, "Finishing"), 11.5)
+        left = 58.0
+        if label.get_pixel_size()[0] > right - left:
             # Cut at the start, so the newest words stay visible.
             label.set_ellipsize(Pango.EllipsizeMode.START)
-            label.set_width(int(room * Pango.SCALE))
+            label.set_width(int((right - left) * Pango.SCALE))
             label.set_single_paragraph_mode(True)
-        tw, th = label.get_pixel_size()
-        cr.set_source_rgb(*(c["pen"] if text else c["soft"]))
+        th = label.get_pixel_size()[1]
+        cr.set_source_rgb(*(c["ink"] if text else c["soft"]))
         cr.move_to(left, (h - th) / 2.0)
         PangoCairo.show_layout(cr, label)
-
-        # The voice runs into the words, as on the Dictate page (voice_stroke in playground.rs)
-        if listening:
-            start = left + tw + 12.0
-            span = right - start
-            t = time.monotonic() - self.t0
-            x = 0.0
-            cr.new_path()
-            while x <= span:
-                u = x / span
-                pos = u * (LEVELS - 1)
-                i = int(pos)
-                nxt = self.levels[min(i + 1, LEVELS - 1)]
-                level = self.levels[i] + (nxt - self.levels[i]) * (pos - i)
-                shape = math.sin(x * 0.30 + t * 9.0) * 0.65 + math.sin(x * 0.17 + t * 5.0) * 0.35
-                cr.line_to(start + x, h / 2.0 + shape * level * min(u * 5.0, 1.0) * 15.0)
-                x += 1.5
-            cr.set_source_rgb(*c["pen"])
-            cr.set_line_width(2.0)
-            cr.stroke()
         return False
 
 hud = PillHud()

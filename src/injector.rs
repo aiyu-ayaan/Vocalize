@@ -79,7 +79,10 @@ pub fn compute_commit_remainder(
         }
     }
 
-    if trailing_space && (!out.is_empty() || !already_typed.is_empty()) {
+    if trailing_space
+        && (!out.is_empty() || !already_typed.is_empty())
+        && !final_text.trim_end().ends_with(crate::types::is_spaceless)
+    {
         out.push(' ');
     }
     out

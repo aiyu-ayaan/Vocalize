@@ -7,7 +7,7 @@ use crate::models::ModelManager;
 use crate::theme;
 use crate::types::{
     DictationState, DictationTarget, HotkeyEvent, HotkeyMode, ModelEngine, ShortcutConfig,
-    TranscriptEvent,
+    TranscriptEvent, append_phrase, count_words,
 };
 use crossbeam_channel::{Receiver, Sender, select};
 use std::collections::VecDeque;
@@ -426,10 +426,12 @@ fn supervisor_loop(
                             } else if interim.is_empty() {
                                 session_committed.clone()
                             } else {
-                                format!("{session_committed} {interim}")
+                                let mut all = session_committed.clone();
+                                append_phrase(&mut all, interim);
+                                all
                             };
                             if show_hud && !combined.is_empty() {
-                                let wc = combined.split_whitespace().count();
+                                let wc = count_words(&combined);
                                 hud.set_text(&combined, wc);
                             }
 
@@ -480,12 +482,9 @@ fn supervisor_loop(
                         TranscriptEvent::Commit(text) => {
                             let trimmed = text.trim();
                             if !trimmed.is_empty() {
-                                if !session_committed.is_empty() {
-                                    session_committed.push(' ');
-                                }
-                                session_committed.push_str(trimmed);
+                                append_phrase(&mut session_committed, trimmed);
                                 if show_hud {
-                                    let wc = session_committed.split_whitespace().count();
+                                    let wc = count_words(&session_committed);
                                     hud.set_text(&session_committed, wc);
                                 }
                             }

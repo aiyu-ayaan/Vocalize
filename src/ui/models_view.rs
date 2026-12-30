@@ -1,8 +1,8 @@
-use super::kit::{self, Palette, Tone};
-use super::{IconKind, ModelFilter, VocalizeApp, draw_icon};
+use super::kit::{self, Icon, Palette, Tone};
+use super::{ModelFilter, VocalizeApp};
 use crate::models::ModelManager;
 use crate::types::{ModelEngine, ModelInfo, ModelKind};
-use egui::{Align, Layout, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, Vec2};
 
 enum Action {
     Download(ModelInfo),
@@ -14,12 +14,17 @@ enum Action {
 pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     let mut action = None;
 
+    kit::title(ui, p, "Models");
+    ui.add_space(12.0);
+
     ui.horizontal_wrapped(|ui| {
         let search = TextEdit::singleline(&mut app.model_search)
             .desired_width(270.0)
-            .margin(Vec2::new(10.0, 7.0))
-            .hint_text(RichText::new("Find a language or model").color(p.ink_soft));
-        ui.add(search);
+            .margin(Margin { left: 36, right: 10, top: 8, bottom: 8 })
+            .hint_text(RichText::new("Find a language or model").color(p.soft));
+        let field = ui.add(search).rect;
+        let at = field.left_center() - Vec2::new(17.0, 0.0);
+        kit::paint_icon(ui.painter(), at, 17.0, Icon::Search, p.soft);
         kit::choice(
             ui,
             p,
@@ -41,12 +46,12 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     if !app.model_manager.is_vad_installed() && !app.active_downloads.contains_key("silero_vad") {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            draw_icon(ui, 16.0, IconKind::Alert, p.warn);
+            kit::icon(ui, 16.0, Icon::Alert, p.warn);
             ui.label(
                 RichText::new("TinyASR models also need the speech detector (Silero VAD).")
                     .color(p.warn),
             );
-            if kit::button(ui, p, Tone::Ink, None, "Download speech detector").clicked() {
+            if kit::button(ui, p, Tone::Primary, None, "Download speech detector").clicked() {
                 action = Some(Action::Download(ModelManager::vad_info()));
             }
         });
@@ -101,10 +106,14 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                     ui.label(kit::soft(app.model_manager.models_dir().display().to_string(), p));
                 }
                 ui.add_space(4.0);
-                for info in models {
-                    kit::rule(ui, p);
-                    show_model(app, ui, p, info, title == "On this computer", &mut action);
-                }
+                kit::card(p).show(ui, |ui| {
+                    for (i, info) in models.iter().enumerate() {
+                        if i > 0 {
+                            kit::rule(ui, p);
+                        }
+                        show_model(app, ui, p, info, title == "On this computer", &mut action);
+                    }
+                });
                 ui.add_space(24.0);
             }
         });
@@ -125,7 +134,7 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
 }
 
 /// Catalog names carry their facts in brackets: "Moonshine Base (ONNX · MIT · Fast English)".
-fn split_name(info: &ModelInfo) -> (&str, Option<String>) {
+pub(crate) fn split_name(info: &ModelInfo) -> (&str, Option<String>) {
     match info.name.split_once(" (") {
         // "Chinese (Mandarin)" names the language itself, so only models with facts are split.
         Some((title, facts)) if info.engine != ModelEngine::TinyAsr => {
@@ -160,9 +169,10 @@ fn show_model(
     let is_voice = info.kind == ModelKind::AsrPack;
     let in_use = is_voice && app.config.active_model_id == info.id;
 
-    let row = ui.push_id(&info.id, |ui| {
-        ui.add_space(4.0);
-        let size = Vec2::new(ui.available_width(), 48.0);
+    ui.push_id(&info.id, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(6.0);
+        let size = Vec2::new(ui.available_width(), 44.0);
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             // The buttons come first so that long names wrap instead of pushing them out.
             if let Some(progress) = app.active_downloads.get(&info.id) {
@@ -181,33 +191,26 @@ fn show_model(
                     *action = Some(Action::Delete(info.clone()));
                 }
                 if in_use {
-                    ui.label(RichText::new("In use").font(kit::bold(kit::BODY)).color(p.ink));
-                } else if is_voice && kit::button(ui, p, Tone::Ink, None, "Use").clicked() {
+                    ui.label(RichText::new("In use").font(kit::bold(kit::BODY)).color(p.accent));
+                    kit::icon(ui, 18.0, Icon::Check, p.accent);
+                } else if is_voice && kit::button(ui, p, Tone::Primary, None, "Use").clicked() {
                     *action = Some(Action::Use(info.clone()));
                 }
-            } else if kit::button(ui, p, Tone::Plain, Some(IconKind::Download), "Download")
+            } else if kit::button(ui, p, Tone::Plain, Some(Icon::Download), "Download")
                 .clicked()
             {
                 *action = Some(Action::Download(info.clone()));
             }
 
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(split_name(info).0).font(kit::serif(20.0)).color(p.ink))
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(RichText::new(split_name(info).0).font(kit::bold(kit::BODY)).color(p.ink))
                     .on_hover_text(&info.id);
                 ui.label(kit::soft(describe(info), p));
             });
         });
-        ui.add_space(2.0);
+        ui.add_space(6.0);
     });
-
-    if in_use {
-        ui.painter().vline(
-            row.response.rect.left() - 12.0,
-            row.response.rect.y_range().shrink(4.0),
-            Stroke::new(4.0_f32, p.ink),
-        );
-    }
 }
 
 #[cfg(test)]

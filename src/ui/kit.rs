@@ -1,41 +1,47 @@
-//! Shared look of the interface: steno paper, ink and pen.
+//! Shared look of the interface: one frame of chrome (title bar and sidebar) around a
+//! lighter page, as in desktop chat apps.
 //!
-//! Colour carries meaning. Blue is "wet ink": words that may still change, and the
-//! place where the keyboard is. Red means the microphone is recording, or an error.
+//! Colour carries meaning. Blue marks the main action, the keyboard focus and words that
+//! may still change. Red means the microphone is recording, or an error.
 
-use super::{IconKind, paint_icon};
 use egui::{
-    Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2,
-    Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, Visuals, WidgetInfo, WidgetType,
+    Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Margin, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Visuals, WidgetInfo, WidgetType,
 };
 use std::sync::Arc;
 
-pub(crate) const SMALL: f32 = 15.0;
-pub(crate) const BODY: f32 = 17.0;
-pub(crate) const HEADING: f32 = 25.0;
-pub(crate) const TRANSCRIPT: f32 = 22.0;
+pub(crate) const SMALL: f32 = 13.5;
+pub(crate) const BODY: f32 = 15.0;
+pub(crate) const HEADING: f32 = 17.0;
+pub(crate) const TITLE: f32 = 24.0;
 
-const CONTROL_HEIGHT: f32 = 34.0;
-const RADIUS: CornerRadius = CornerRadius::same(4);
+const CONTROL_HEIGHT: f32 = 36.0;
+const RADIUS: CornerRadius = CornerRadius::same(8);
+pub(crate) const CARD_RADIUS: CornerRadius = CornerRadius::same(12);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Palette {
-    /// Window chrome around the paper.
-    pub desk: Color32,
-    /// The paper itself.
-    pub sheet: Color32,
-    /// Hovered or pressed-in areas on either surface.
-    pub shade: Color32,
-    /// Ruled lines and control outlines.
-    pub rule: Color32,
+    /// Title bar and sidebar.
+    pub chrome: Color32,
+    /// The page beside the sidebar.
+    pub page: Color32,
+    /// Groups that sit on the page.
+    pub card: Color32,
+    /// Hovered or selected areas, and quiet buttons.
+    pub raised: Color32,
+    pub line: Color32,
     pub ink: Color32,
-    pub ink_soft: Color32,
-    /// Wet ink: unconfirmed words, focus, text selection.
-    pub pen: Color32,
-    pub pen_wash: Color32,
+    pub soft: Color32,
+    /// Blue as text or line.
+    pub accent: Color32,
+    /// Blue as a filled area under white text.
+    pub accent_fill: Color32,
+    /// Selected text.
+    pub accent_wash: Color32,
     /// Recording and errors, as text or line.
     pub red: Color32,
-    /// Recording, as a filled button under white text.
+    /// Red as a filled area under white text.
     pub red_fill: Color32,
     pub warn: Color32,
 }
@@ -45,38 +51,74 @@ impl Palette {
         let c = Color32::from_rgb;
         if dark {
             Self {
-                desk: c(0x10, 0x1F, 0x18),
-                sheet: c(0x17, 0x2B, 0x22),
-                shade: c(0x23, 0x3B, 0x30),
-                rule: c(0x35, 0x50, 0x43),
-                ink: c(0xE6, 0xF0, 0xE1),
-                ink_soft: c(0xA3, 0xB9, 0xA9),
-                pen: c(0xA9, 0xBC, 0xFF),
-                pen_wash: c(0x35, 0x48, 0x7C),
-                red: c(0xFF, 0x8A, 0x80),
-                red_fill: c(0xC4, 0x2B, 0x37),
-                warn: c(0xF0, 0xBE, 0x6A),
+                chrome: c(0x1A, 0x1C, 0x21),
+                page: c(0x24, 0x26, 0x2C),
+                card: c(0x2D, 0x30, 0x37),
+                raised: c(0x3A, 0x3E, 0x47),
+                line: c(0x40, 0x44, 0x4E),
+                ink: c(0xF2, 0xF3, 0xF5),
+                soft: c(0xB9, 0xBE, 0xC9),
+                accent: c(0x8C, 0xBA, 0xFF),
+                accent_fill: c(0x24, 0x6B, 0xDB),
+                accent_wash: c(0x2F, 0x4F, 0x86),
+                red: c(0xFF, 0x9A, 0x96),
+                red_fill: c(0xD1, 0x2F, 0x3B),
+                warn: c(0xF5, 0xC4, 0x6B),
             }
         } else {
             Self {
-                desk: c(0xD3, 0xDF, 0xCF),
-                sheet: c(0xED, 0xF3, 0xE9),
-                shade: c(0xDF, 0xE9, 0xDB),
-                rule: c(0xB4, 0xC8, 0xB3),
-                ink: c(0x16, 0x26, 0x1D),
-                ink_soft: c(0x43, 0x56, 0x4A),
-                pen: c(0x23, 0x40, 0xA6),
-                pen_wash: c(0xC2, 0xCE, 0xF2),
-                red: c(0xA8, 0x18, 0x27),
-                red_fill: c(0xBE, 0x1E, 0x2D),
+                chrome: c(0xE6, 0xE9, 0xEE),
+                page: c(0xFF, 0xFF, 0xFF),
+                card: c(0xF4, 0xF5, 0xF8),
+                raised: c(0xDC, 0xE0, 0xE8),
+                line: c(0xD5, 0xD9, 0xE1),
+                ink: c(0x1C, 0x1E, 0x24),
+                soft: c(0x4E, 0x54, 0x61),
+                accent: c(0x17, 0x54, 0xB8),
+                accent_fill: c(0x24, 0x6B, 0xDB),
+                accent_wash: c(0xC6, 0xDB, 0xFB),
+                red: c(0xA9, 0x1B, 0x28),
+                red_fill: c(0xCC, 0x2B, 0x37),
                 warn: c(0x75, 0x46, 0x00),
             }
         }
     }
 }
 
-pub(crate) fn serif(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("serif".into()))
+/// Glyphs of the bundled Phosphor icon font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Mic = 0xe326,
+    Stop = 0xe46c,
+    Models = 0xe466,
+    Settings = 0xe272,
+    Download = 0xe20c,
+    Trash = 0xe4a6,
+    Check = 0xe184,
+    Alert = 0xe4e0,
+    Copy = 0xe1ca,
+    Close = 0xe4f6,
+    Search = 0xe30c,
+    Waveform = 0xe802,
+    Power = 0xe3da,
+    Desktop = 0xe560,
+    Sun = 0xe472,
+    Moon = 0xe330,
+    CaretDown = 0xe136,
+}
+
+pub(crate) fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
+    let glyph = char::from_u32(icon as u32).expect("icon code points are valid");
+    let font = FontId::new(size, FontFamily::Name("icons".into()));
+    let galley = painter.layout_no_wrap(glyph.to_string(), font, color);
+    // Centred by its ink: the font's line height is taller than the drawing.
+    let at = center - galley.mesh_bounds.center().to_vec2();
+    painter.galley(at, galley, color);
+}
+
+pub(crate) fn icon(ui: &mut Ui, size: f32, icon: Icon, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_icon(ui.painter(), rect.center(), size, icon, color);
 }
 
 pub(crate) fn bold(size: f32) -> FontId {
@@ -85,36 +127,28 @@ pub(crate) fn bold(size: f32) -> FontId {
 
 pub(crate) fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    for (name, bytes) in [
-        (
-            "gentium",
-            include_bytes!("../../assets/fonts/GentiumBookPlus-Regular.ttf").as_slice(),
-        ),
-        (
-            "alegreya",
-            include_bytes!("../../assets/fonts/AlegreyaSans-Medium.ttf").as_slice(),
-        ),
-        (
-            "alegreya-bold",
-            include_bytes!("../../assets/fonts/AlegreyaSans-Bold.ttf").as_slice(),
-        ),
-    ] {
-        let mut data = FontData::from_static(bytes);
-        if name.starts_with("alegreya") {
-            // Its deep descender space makes centred labels sit too high.
-            data.tweak.y_offset_factor = 0.09;
-        }
-        fonts.font_data.insert(name.to_owned(), Arc::new(data));
-    }
-
-    // Gentium also backs the sans faces: it covers scripts Alegreya lacks.
     let builtin = fonts.families[&FontFamily::Proportional].clone();
-    for (family, faces) in [
-        (FontFamily::Proportional, vec!["alegreya", "gentium"]),
-        (FontFamily::Name("bold".into()), vec!["alegreya-bold", "gentium"]),
-        (FontFamily::Name("serif".into()), vec!["gentium"]),
+    for (name, family, bytes) in [
+        (
+            "inter",
+            FontFamily::Proportional,
+            include_bytes!("../../assets/fonts/Inter-Medium.ttf").as_slice(),
+        ),
+        (
+            "inter-bold",
+            FontFamily::Name("bold".into()),
+            include_bytes!("../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
+        ),
+        (
+            "phosphor",
+            FontFamily::Name("icons".into()),
+            include_bytes!("../../assets/fonts/Phosphor-Fill.ttf").as_slice(),
+        ),
     ] {
-        let mut chain: Vec<String> = faces.into_iter().map(str::to_owned).collect();
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+        let mut chain = vec![name.to_owned()];
         chain.extend(builtin.iter().cloned());
         fonts.families.insert(family, chain);
     }
@@ -125,28 +159,33 @@ pub(crate) fn apply_visuals(ctx: &egui::Context, dark: bool) {
     let p = Palette::for_mode(dark);
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
 
-    v.panel_fill = p.sheet;
-    v.window_fill = p.sheet;
-    v.window_stroke = Stroke::new(1.0_f32, p.rule);
-    v.window_corner_radius = RADIUS;
+    v.panel_fill = p.page;
+    v.window_fill = p.card;
+    v.window_stroke = Stroke::new(1.0_f32, p.line);
+    v.window_corner_radius = CARD_RADIUS;
     v.menu_corner_radius = RADIUS;
-    v.popup_shadow = egui::Shadow::NONE;
-    v.window_shadow = egui::Shadow::NONE;
-    v.extreme_bg_color = p.sheet;
-    v.faint_bg_color = p.shade;
-    v.selection.bg_fill = p.pen_wash;
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(if dark { 110 } else { 45 }),
+    };
+    v.window_shadow = v.popup_shadow;
+    v.extreme_bg_color = p.card;
+    v.faint_bg_color = p.raised;
+    v.selection.bg_fill = p.accent_wash;
     v.selection.stroke = Stroke::new(1.0_f32, p.ink);
-    v.text_cursor.stroke = Stroke::new(2.0_f32, p.pen);
+    v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.red;
 
     let w = &mut v.widgets;
     for (state, fill, outline) in [
-        (&mut w.noninteractive, p.sheet, p.rule),
-        (&mut w.inactive, p.sheet, p.rule),
-        (&mut w.hovered, p.shade, p.ink_soft),
-        (&mut w.active, p.shade, p.pen),
-        (&mut w.open, p.shade, p.ink_soft),
+        (&mut w.noninteractive, p.card, p.line),
+        (&mut w.inactive, p.card, p.line),
+        (&mut w.hovered, p.raised, p.soft),
+        (&mut w.active, p.raised, p.accent),
+        (&mut w.open, p.raised, p.soft),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
@@ -155,8 +194,9 @@ pub(crate) fn apply_visuals(ctx: &egui::Context, dark: bool) {
         state.corner_radius = RADIUS;
         state.expansion = 0.0;
     }
-    // Slider rails need more contrast than a sheet-coloured fill gives.
-    w.inactive.bg_fill = p.rule;
+    // Slider rails and checkboxes need more contrast than a card-coloured fill gives.
+    w.inactive.bg_fill = p.raised;
+    w.inactive.bg_stroke.color = p.soft.gamma_multiply(0.55);
     ctx.set_visuals(v);
 
     ctx.style_mut(|s| {
@@ -180,7 +220,7 @@ pub(crate) fn apply_visuals(ctx: &egui::Context, dark: bool) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
     /// The one main action of a place.
-    Ink,
+    Primary,
     /// Stops a running recording.
     Red,
     /// Everything else.
@@ -193,18 +233,27 @@ fn focus_ring(ui: &Ui, resp: &Response, p: &Palette) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
             resp.rect.expand(2.0),
-            CornerRadius::same(6),
-            Stroke::new(2.0_f32, p.pen),
+            CornerRadius::same(10),
+            Stroke::new(2.0_f32, p.accent),
             StrokeKind::Outside,
         );
     }
+}
+
+/// Moves a fill towards the text colour while hovered, and further while pressed.
+fn hover_fill(ui: &Ui, resp: &Response, fill: Color32, p: &Palette) -> Color32 {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let press = if resp.is_pointer_button_down_on() { 0.08 } else { 0.0 };
+    fill.lerp_to_gamma(p.ink, t * 0.09 + press)
 }
 
 pub(crate) fn button(
     ui: &mut Ui,
     p: &Palette,
     tone: Tone,
-    icon: Option<IconKind>,
+    icon: Option<Icon>,
     label: &str,
 ) -> Response {
     button_sized(ui, p, tone, icon, label, CONTROL_HEIGHT)
@@ -214,20 +263,23 @@ pub(crate) fn button_sized(
     ui: &mut Ui,
     p: &Palette,
     tone: Tone,
-    icon: Option<IconKind>,
+    icon: Option<Icon>,
     label: &str,
     height: f32,
 ) -> Response {
-    let (fill, fg, outline) = match tone {
-        Tone::Ink => (p.ink, p.sheet, None),
-        Tone::Red => (p.red_fill, Color32::WHITE, None),
-        Tone::Plain => (Color32::TRANSPARENT, p.ink, Some(p.rule)),
-        Tone::Danger => (Color32::TRANSPARENT, p.red, Some(p.rule)),
+    let (fill, fg) = match tone {
+        Tone::Primary => (p.accent_fill, Color32::WHITE),
+        Tone::Red => (p.red_fill, Color32::WHITE),
+        Tone::Plain => (p.raised, p.ink),
+        Tone::Danger => (p.raised, p.red),
     };
-    let size = if height > CONTROL_HEIGHT { BODY + 1.0 } else { BODY };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), bold(size), fg);
-    let icon_w = if icon.is_some() { 24.0 } else { 0.0 };
-    let pad = if height > CONTROL_HEIGHT { 20.0 } else { 12.0 };
+    let large = height > CONTROL_HEIGHT;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), bold(BODY), fg);
+    let icon_size = if large { 21.0 } else { 17.0 };
+    let icon_w = if icon.is_some() { icon_size + 8.0 } else { 0.0 };
+    let pad = if large { 20.0 } else { 14.0 };
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(galley.size().x + icon_w + pad * 2.0, height),
         Sense::click(),
@@ -236,62 +288,97 @@ pub(crate) fn button_sized(
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
-    let fill = match (resp.hovered(), outline.is_some()) {
-        (true, true) => p.shade,
-        (true, false) => fill.gamma_multiply(0.86),
-        _ => fill,
-    };
-    let stroke = outline.map_or(Stroke::NONE, |c| {
-        Stroke::new(1.0_f32, if resp.hovered() { p.ink_soft } else { c })
-    });
-    ui.painter().rect(rect, RADIUS, fill, stroke, StrokeKind::Inside);
-
-    let mut x = rect.left() + pad;
+    let radius = if large { CARD_RADIUS } else { RADIUS };
+    let fill = hover_fill(ui, &resp, fill, p);
+    ui.painter().rect_filled(rect, radius, fill);
     if let Some(kind) = icon {
-        let icon_rect =
-            Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0));
-        paint_icon(ui.painter(), icon_rect, kind, fg);
-        x += icon_w;
+        let at = Pos2::new(rect.left() + pad + icon_size * 0.5, rect.center().y);
+        paint_icon(ui.painter(), at, icon_size, kind, fg);
     }
-    ui.painter()
-        .galley(Pos2::new(x, rect.center().y - galley.size().y * 0.5), galley, fg);
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + pad + icon_w,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
     focus_ring(ui, &resp, p);
     resp
 }
 
-/// A word in the top bar; the current one is underlined like a heading.
-pub(crate) fn tab(ui: &mut Ui, p: &Palette, label: &str, active: bool) -> Response {
-    let height = ui.available_height();
-    let fg = if active { p.ink } else { p.ink_soft };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), bold(BODY + 1.0), fg);
+/// Button that shows only an icon; `label` is its tooltip and accessible name.
+pub(crate) fn icon_button(ui: &mut Ui, p: &Palette, kind: Icon, label: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CONTROL_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, RADIUS, p.raised);
+    }
+    let fg = if resp.hovered() { p.ink } else { p.soft };
+    paint_icon(ui.painter(), rect.center(), 19.0, kind, fg);
+    focus_ring(ui, &resp, p);
+    resp.on_hover_text(label)
+}
+
+/// One line of the sidebar: icon, name and an optional count at its right end.
+pub(crate) fn nav_item(
+    ui: &mut Ui,
+    p: &Palette,
+    kind: Icon,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
+) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(galley.size().x + 20.0, height), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let fg = if resp.hovered() { p.ink } else { fg };
-    ui.painter().galley_with_override_text_color(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        fg,
+    let lit = active || resp.hovered();
+    if lit {
+        let fill = if active { p.raised } else { p.raised.gamma_multiply(0.55) };
+        ui.painter().rect_filled(rect, RADIUS, fill);
+    }
+    let fg = if lit { p.ink } else { p.soft };
+    paint_icon(
+        ui.painter(),
+        Pos2::new(rect.left() + 22.0, rect.center().y),
+        20.0,
+        kind,
+        if active { p.accent } else { fg },
     );
-    if active {
-        ui.painter().hline(
-            rect.x_range().shrink(10.0),
-            rect.bottom() - 1.5,
-            Stroke::new(3.0_f32, p.ink),
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), bold(BODY), fg);
+    let at = Pos2::new(rect.left() + 42.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(at, galley, fg);
+    if let Some(count) = count {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(count.to_string(), bold(12.5), Color32::WHITE);
+        let pill = Rect::from_center_size(
+            Pos2::new(rect.right() - 22.0, rect.center().y),
+            Vec2::new((galley.size().x + 12.0).max(22.0), 20.0),
         );
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(10), p.accent_fill);
+        ui.painter()
+            .galley(pill.center() - galley.size() * 0.5, galley, Color32::WHITE);
     }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink2(Vec2::new(2.0, 8.0)),
-            RADIUS,
-            Stroke::new(2.0_f32, p.pen),
-            StrokeKind::Inside,
-        );
-    }
+    focus_ring(ui, &resp, p);
     resp
+}
+
+/// Closed list of options that opens on click.
+pub(crate) fn dropdown(id: &str, width: f32, selected: impl Into<egui::WidgetText>) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .selected_text(selected)
+        .icon(|ui, rect, visuals, _, _| {
+            let color = visuals.fg_stroke.color;
+            paint_icon(ui.painter(), rect.center(), 13.0, Icon::CaretDown, color);
+        })
 }
 
 /// Side-by-side options of which exactly one holds. Returns true when it changed.
@@ -302,48 +389,49 @@ pub(crate) fn choice<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    // Explicit direction: callers may sit in a right-to-left row.
-    ui.allocate_ui_with_layout(
-        Vec2::new(0.0, CONTROL_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = -1.0;
-            for &(option, label) in options {
-                let active = *value == option;
-                let fg = if active { p.sheet } else { p.ink };
-                let galley = ui.painter().layout_no_wrap(label.to_owned(), bold(BODY), fg);
-                let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(galley.size().x + 24.0, CONTROL_HEIGHT),
-                    Sense::click(),
-                );
-                resp.widget_info(|| {
-                    WidgetInfo::selected(WidgetType::RadioButton, true, active, label)
-                });
-                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                let fill = if active {
-                    p.ink
-                } else if resp.hovered() {
-                    p.shade
-                } else {
-                    Color32::TRANSPARENT
-                };
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::ZERO,
-                    fill,
-                    Stroke::new(1.0_f32, if active { p.ink } else { p.rule }),
-                    StrokeKind::Inside,
-                );
-                ui.painter()
-                    .galley(rect.center() - galley.size() * 0.5, galley, fg);
-                focus_ring(ui, &resp, p);
-                if resp.clicked() && !active {
-                    *value = option;
-                    changed = true;
-                }
-            }
-        },
-    );
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|(_, label)| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), bold(BODY), p.ink)
+        })
+        .collect();
+    // Allocated as one piece, so that a full row can wrap it to the next line.
+    let width = galleys.iter().map(|g| g.size().x + 28.0).sum();
+    let (track, group) = ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(track, RADIUS, p.raised);
+
+    let mut left = track.left();
+    for (&(option, label), galley) in options.iter().zip(galleys) {
+        let size = Vec2::new(galley.size().x + 28.0, CONTROL_HEIGHT);
+        let rect = Rect::from_min_size(Pos2::new(left, track.top()), size);
+        left = rect.right();
+        let active = *value == option;
+        let resp = ui.interact(rect, group.id.with(label), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, label));
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        let fg = if active {
+            Color32::WHITE
+        } else if resp.hovered() {
+            p.ink
+        } else {
+            p.soft
+        };
+        if active {
+            ui.painter()
+                .rect_filled(rect.shrink(3.0), CornerRadius::same(6), p.accent_fill);
+        }
+        ui.painter().galley_with_override_text_color(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            fg,
+        );
+        focus_ring(ui, &resp, p);
+        if resp.clicked() && !active {
+            *value = option;
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -361,9 +449,9 @@ pub(crate) fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> bo
     let slide = ui.ctx().animate_bool(resp.id, state);
     let round = CornerRadius::same(13);
     let (fill, outline, knob) = if state {
-        (p.ink, p.ink, p.sheet)
+        (p.accent_fill, p.accent_fill, Color32::WHITE)
     } else {
-        (Color32::TRANSPARENT, p.ink_soft, p.ink_soft)
+        (Color32::TRANSPARENT, p.soft, p.soft)
     };
     ui.painter()
         .rect(rect, round, fill, Stroke::new(1.5_f32, outline), StrokeKind::Inside);
@@ -374,7 +462,7 @@ pub(crate) fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> bo
         ui.painter().rect_stroke(
             rect.expand(2.0),
             CornerRadius::same(15),
-            Stroke::new(2.0_f32, p.pen),
+            Stroke::new(2.0_f32, p.accent),
             StrokeKind::Outside,
         );
     }
@@ -384,22 +472,26 @@ pub(crate) fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> bo
 /// Draws a shortcut such as "Ctrl + Alt + Space" as keyboard keys.
 pub(crate) fn keycaps(ui: &mut Ui, p: &Palette, shortcut: &str, size: f32) {
     ui.allocate_ui_with_layout(
-        Vec2::new(0.0, size + 14.0),
+        Vec2::new(0.0, size + 16.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             for key in shortcut.split(" + ") {
-                let galley = ui.painter().layout_no_wrap(key.to_owned(), bold(size), p.ink);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(key.to_owned(), bold(size), p.ink);
                 let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new((galley.size().x + 16.0).max(size + 12.0), size + 12.0),
+                    Vec2::new((galley.size().x + 18.0).max(size + 14.0), size + 14.0),
                     Sense::hover(),
                 );
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, key));
                 // The thicker lower edge is what makes it read as a key.
-                ui.painter().rect_filled(rect, RADIUS, p.ink_soft);
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(6), p.soft.gamma_multiply(0.6));
                 let mut top = rect.shrink(1.0);
                 top.max.y -= 2.0;
-                ui.painter().rect_filled(top, CornerRadius::same(3), p.sheet);
+                ui.painter()
+                    .rect_filled(top, CornerRadius::same(5), p.raised);
                 ui.painter()
                     .galley(top.center() - galley.size() * 0.5, galley, p.ink);
             }
@@ -407,29 +499,43 @@ pub(crate) fn keycaps(ui: &mut Ui, p: &Palette, shortcut: &str, size: f32) {
     );
 }
 
+/// Secondary text.
 pub(crate) fn soft(text: impl Into<String>, p: &Palette) -> RichText {
-    RichText::new(text).size(SMALL).color(p.ink_soft)
+    RichText::new(text).size(SMALL).color(p.soft)
+}
+
+/// Name of a page.
+pub(crate) fn title(ui: &mut Ui, p: &Palette, text: &str) {
+    ui.label(RichText::new(text).font(bold(TITLE)).color(p.ink));
 }
 
 pub(crate) fn heading(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.label(RichText::new(text).font(serif(HEADING)).color(p.ink));
+    ui.label(RichText::new(text).font(bold(HEADING)).color(p.ink));
 }
 
-/// Full-width ruled line, as between entries on a page.
+/// A group of related rows on the page.
+pub(crate) fn card(p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.card)
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(Margin::symmetric(18, 6))
+}
+
+/// Line between two rows of a card.
 pub(crate) fn rule(ui: &mut Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, p.rule));
+        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, p.line));
 }
 
 /// Download progress as a filling line with its percentage.
 pub(crate) fn progress(ui: &mut Ui, p: &Palette, fraction: f32, unpacking: bool, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
     let round = CornerRadius::same(3);
-    ui.painter().rect_filled(rect, round, p.rule);
+    ui.painter().rect_filled(rect, round, p.raised);
     let mut done = rect;
     done.set_width(rect.width() * if unpacking { 1.0 } else { fraction });
-    ui.painter().rect_filled(done, round, p.ink);
+    ui.painter().rect_filled(done, round, p.accent);
     ui.label(if unpacking {
         soft("Unpacking", p)
     } else {
@@ -453,9 +559,15 @@ mod tests {
     fn text_colours_meet_wcag_aa_on_every_surface() {
         for dark in [false, true] {
             let p = Palette::for_mode(dark);
-            let mut pairs = vec![(p.sheet, p.ink), (Color32::WHITE, p.red_fill), (p.ink, p.pen_wash)];
-            for text in [p.ink, p.ink_soft, p.pen, p.red, p.warn] {
-                pairs.extend([p.desk, p.sheet, p.shade].map(|surface| (text, surface)));
+            let white = Color32::WHITE;
+            let mut pairs = vec![
+                (white, p.accent_fill),
+                (white, p.red_fill),
+                (p.ink, p.accent_wash),
+            ];
+            for text in [p.ink, p.soft, p.accent, p.red, p.warn] {
+                let surfaces = [p.chrome, p.page, p.card, p.raised];
+                pairs.extend(surfaces.map(|surface| (text, surface)));
             }
             for (a, b) in pairs {
                 let (a_l, b_l) = (luminance(a), luminance(b));

@@ -1,14 +1,16 @@
-use super::kit::{self, Palette, Tone};
-use super::{IconKind, VocalizeApp, draw_icon};
+use super::VocalizeApp;
+use super::kit::{self, Icon, Palette, Tone};
 use crate::hotkey;
 use crate::models::ModelManager;
 use crate::types::{HotkeyMode, InjectionMode, ModelEngine, ShortcutConfig, ThemePreference};
 use egui::{
-    Align, ComboBox, CornerRadius, Event, Frame, Id, Key, Layout, Margin, Modal, RichText,
-    ScrollArea, Slider, Stroke, Ui, Vec2, ViewportCommand,
+    Align, CornerRadius, Event, Frame, Id, Key, Layout, Margin, Modal, RichText,
+    ScrollArea, Slider, Stroke, Ui, Vec2,
 };
 
 pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
+    kit::title(ui, p, "Settings");
+    ui.add_space(12.0);
     ScrollArea::vertical()
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
@@ -24,17 +26,23 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
 
 fn section(ui: &mut Ui, p: &Palette, title: &str, rows: impl FnOnce(&mut Ui)) {
     kit::heading(ui, p, title);
-    ui.add_space(4.0);
-    rows(ui);
-    ui.add_space(30.0);
+    ui.add_space(2.0);
+    kit::card(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        rows(ui);
+    });
+    ui.add_space(24.0);
 }
 
 /// One setting: what it does on the left, its control on the right.
 fn row(ui: &mut Ui, p: &Palette, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
-    kit::rule(ui, p);
+    // The first row of a card needs no line above it.
+    if ui.min_rect().height() > 1.0 {
+        kit::rule(ui, p);
+    }
     ui.add_space(6.0);
     ui.horizontal_top(|ui| {
-        let text_width = (ui.available_width() * 0.42).min(340.0);
+        let text_width = (ui.available_width() * 0.4).min(340.0);
         ui.allocate_ui_with_layout(
             Vec2::new(text_width, 34.0),
             Layout::top_down(Align::LEFT),
@@ -56,7 +64,7 @@ fn row(ui: &mut Ui, p: &Palette, title: &str, detail: &str, control: impl FnOnce
 
 fn warning(ui: &mut Ui, p: &Palette, text: &str) {
     ui.horizontal_top(|ui| {
-        draw_icon(ui, 18.0, IconKind::Alert, p.warn);
+        kit::icon(ui, 18.0, Icon::Alert, p.warn);
         ui.add(egui::Label::new(RichText::new(text).size(kit::SMALL).color(p.warn)).wrap());
     });
 }
@@ -96,21 +104,19 @@ fn show_shortcut(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                     changed |= ui.checkbox(&mut sc.alt, "Alt").changed();
                     changed |= ui.checkbox(&mut sc.shift, "Shift").changed();
                     changed |= ui.checkbox(&mut sc.super_key, "Super").changed();
-                    ComboBox::from_id_salt("settings_trigger_key")
-                        .width(120.0)
-                        .selected_text(&app.config.shortcut.key)
-                        .show_ui(ui, |ui| {
-                            for &key in hotkey::supported_key_names() {
-                                changed |= ui
-                                    .selectable_value(
-                                        &mut app.config.shortcut.key,
-                                        key.to_string(),
-                                        key,
-                                    )
-                                    .changed();
-                            }
-                        });
                 });
+                kit::dropdown("settings_trigger_key", 110.0, &app.config.shortcut.key)
+                    .show_ui(ui, |ui| {
+                        for &key in hotkey::supported_key_names() {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut app.config.shortcut.key,
+                                    key.to_string(),
+                                    key,
+                                )
+                                .changed();
+                        }
+                    });
             },
         );
         let detail = match app.config.hotkey_mode {
@@ -285,9 +291,9 @@ pub(crate) fn show_shortcut_capture_modal(
     let modal_resp = Modal::new(Id::new("shortcut_capture_modal"))
         .frame(
             Frame::new()
-                .fill(p.sheet)
-                .stroke(Stroke::new(1.0_f32, p.ink_soft))
-                .corner_radius(CornerRadius::same(4))
+                .fill(p.page)
+                .stroke(Stroke::new(1.0_f32, p.line))
+                .corner_radius(CornerRadius::same(16))
                 .inner_margin(Margin::same(26)),
         )
         .show(ctx, |ui| {
@@ -318,8 +324,8 @@ pub(crate) fn show_shortcut_capture_modal(
                 if shown.is_empty() {
                     ui.label(
                         RichText::new("Waiting for your keys")
-                            .font(kit::serif(kit::TRANSCRIPT))
-                            .color(p.pen),
+                            .font(kit::bold(kit::HEADING))
+                            .color(p.accent),
                     );
                 } else {
                     kit::keycaps(ui, p, &shown, 24.0);
@@ -352,7 +358,7 @@ pub(crate) fn show_shortcut_capture_modal(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(state.captured.is_some(), |ui| {
-                    should_save = kit::button(ui, p, Tone::Ink, None, "Save shortcut").clicked();
+                    should_save = kit::button(ui, p, Tone::Primary, None, "Save shortcut").clicked();
                 });
                 if kit::button(ui, p, Tone::Plain, None, "Cancel").clicked() {
                     should_cancel = true;
@@ -464,9 +470,7 @@ fn show_recognition(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                     .map_or(name, |d| d.description.as_str())
             });
             let mut picked = None;
-            ComboBox::from_id_salt("settings_mic_select")
-                .width(ui.available_width().min(380.0))
-                .selected_text(current)
+            kit::dropdown("settings_mic_select", ui.available_width().min(380.0), current)
                 .truncate()
                 .show_ui(ui, |ui| {
                     if ui
@@ -509,7 +513,7 @@ fn show_recognition(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                         ui,
                         p,
                         Tone::Plain,
-                        Some(IconKind::Download),
+                        Some(Icon::Download),
                         "Download TinyLID",
                     )
                     .clicked();
@@ -590,12 +594,6 @@ fn show_app(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                 );
             },
         );
-        row(ui, p, "Quit Vocalize", "The shortcut stops working until you open it again.", |ui| {
-            if kit::button(ui, p, Tone::Plain, None, "Quit").clicked() {
-                app.force_quit = true;
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-            }
-        });
     });
     if changed {
         app.save_config();
@@ -616,11 +614,11 @@ fn show_system_check(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
                 ui.horizontal_top(|ui| {
                     ui.add_space(2.0);
                     let (icon, color, state) = if ok {
-                        (IconKind::Check, p.ink, "Works")
+                        (Icon::Check, p.accent, "Works")
                     } else {
-                        (IconKind::Alert, p.red, "Needs attention")
+                        (Icon::Alert, p.red, "Needs attention")
                     };
-                    draw_icon(ui, 18.0, icon, color);
+                    kit::icon(ui, 18.0, icon, color);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new(state).font(kit::bold(kit::BODY)).color(color));

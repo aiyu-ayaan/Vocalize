@@ -2,6 +2,7 @@ mod kit;
 mod models_view;
 mod playground;
 mod settings_view;
+mod transcript;
 
 use crate::audio::{self, AudioDevice};
 use crate::config::{AppConfig, AppPaths};
@@ -11,192 +12,18 @@ use crate::models::{self, ModelManager};
 use crate::theme;
 use crate::types::{
     DictationState, DictationTarget, DownloadEvent, ModelEngine, ModelInfo, ModelKind, NavSection,
-    SystemDiagnostics, ThemePreference, TranscriptEvent,
+    SystemDiagnostics, ThemePreference, TranscriptEvent, append_phrase,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Painter, Pos2,
-    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Response, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
 };
-use kit::Palette;
+use kit::{Icon, Palette};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-// ============================================================================
-// Custom Vector Painter Icons (zero emojis!)
-// ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IconKind {
-    Mic,
-    Stop,
-    Download,
-    Trash,
-    Check,
-    Copy,
-    Alert,
-}
-
-pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height());
-    let stroke = Stroke::new((s * 0.11).clamp(1.4, 2.2), color);
-
-    match kind {
-        IconKind::Mic => {
-            // Capsule body
-            let cap_w = s * 0.34;
-            let cap_h = s * 0.48;
-            let cap_rect = Rect::from_center_size(
-                Pos2::new(c.x, c.y - s * 0.10),
-                Vec2::new(cap_w, cap_h),
-            );
-            painter.rect_stroke(
-                cap_rect,
-                CornerRadius::same((cap_w * 0.5).round() as u8),
-                stroke,
-                StrokeKind::Middle,
-            );
-            // U-shaped cradle arc
-            let r = s * 0.30;
-            let arc_center = Pos2::new(c.x, c.y - s * 0.04);
-            let mut pts = Vec::with_capacity(13);
-            for i in 0..=12 {
-                let angle = std::f32::consts::PI * (i as f32 / 12.0);
-                pts.push(Pos2::new(
-                    arc_center.x - r * angle.cos(),
-                    arc_center.y + r * angle.sin(),
-                ));
-            }
-            painter.add(Shape::line(pts, stroke));
-            // Stem + base
-            painter.line_segment(
-                [
-                    Pos2::new(c.x, arc_center.y + r),
-                    Pos2::new(c.x, c.y + s * 0.42),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.18, c.y + s * 0.42),
-                    Pos2::new(c.x + s * 0.18, c.y + s * 0.42),
-                ],
-                stroke,
-            );
-        }
-        IconKind::Stop => {
-            let sq = Rect::from_center_size(c, Vec2::splat(s * 0.56));
-            painter.rect_filled(sq, CornerRadius::same(3), color);
-        }
-        IconKind::Download => {
-            // Down arrow + tray
-            painter.line_segment(
-                [Pos2::new(c.x, c.y - s * 0.38), Pos2::new(c.x, c.y + s * 0.16)],
-                stroke,
-            );
-            painter.add(Shape::line(
-                vec![
-                    Pos2::new(c.x - s * 0.22, c.y - s * 0.04),
-                    Pos2::new(c.x, c.y + s * 0.18),
-                    Pos2::new(c.x + s * 0.22, c.y - s * 0.04),
-                ],
-                stroke,
-            ));
-            painter.add(Shape::line(
-                vec![
-                    Pos2::new(c.x - s * 0.36, c.y + s * 0.22),
-                    Pos2::new(c.x - s * 0.36, c.y + s * 0.38),
-                    Pos2::new(c.x + s * 0.36, c.y + s * 0.38),
-                    Pos2::new(c.x + s * 0.36, c.y + s * 0.22),
-                ],
-                stroke,
-            ));
-        }
-        IconKind::Trash => {
-            // Lid
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.36, c.y - s * 0.22),
-                    Pos2::new(c.x + s * 0.36, c.y - s * 0.22),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.14, c.y - s * 0.36),
-                    Pos2::new(c.x + s * 0.14, c.y - s * 0.36),
-                ],
-                stroke,
-            );
-            // Can body
-            let body = Rect::from_min_max(
-                Pos2::new(c.x - s * 0.26, c.y - s * 0.22),
-                Pos2::new(c.x + s * 0.26, c.y + s * 0.38),
-            );
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Middle);
-            // Vertical ribs
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.09, c.y - s * 0.08),
-                    Pos2::new(c.x - s * 0.09, c.y + s * 0.24),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + s * 0.09, c.y - s * 0.08),
-                    Pos2::new(c.x + s * 0.09, c.y + s * 0.24),
-                ],
-                stroke,
-            );
-        }
-        IconKind::Check => {
-            painter.add(Shape::line(
-                vec![
-                    Pos2::new(c.x - s * 0.32, c.y + s * 0.02),
-                    Pos2::new(c.x - s * 0.08, c.y + s * 0.26),
-                    Pos2::new(c.x + s * 0.34, c.y - s * 0.24),
-                ],
-                stroke,
-            ));
-        }
-        IconKind::Copy => {
-            let back = Rect::from_min_max(
-                Pos2::new(c.x - s * 0.34, c.y - s * 0.34),
-                Pos2::new(c.x + s * 0.14, c.y + s * 0.14),
-            );
-            let front = Rect::from_min_max(
-                Pos2::new(c.x - s * 0.14, c.y - s * 0.14),
-                Pos2::new(c.x + s * 0.34, c.y + s * 0.34),
-            );
-            painter.rect_stroke(back, CornerRadius::same(2), stroke, StrokeKind::Middle);
-            painter.rect_stroke(front, CornerRadius::same(2), stroke, StrokeKind::Middle);
-        }
-        IconKind::Alert => {
-            let top = Pos2::new(c.x, c.y - s * 0.38);
-            let bl = Pos2::new(c.x - s * 0.40, c.y + s * 0.34);
-            let br = Pos2::new(c.x + s * 0.40, c.y + s * 0.34);
-            painter.add(Shape::closed_line(vec![top, br, bl], stroke));
-            painter.line_segment(
-                [Pos2::new(c.x, c.y - s * 0.12), Pos2::new(c.x, c.y + s * 0.10)],
-                stroke,
-            );
-            painter.circle_filled(Pos2::new(c.x, c.y + s * 0.22), (s * 0.055).max(1.2), color);
-        }
-    }
-}
-
-pub(crate) fn draw_icon(ui: &mut Ui, size: f32, kind: IconKind, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    paint_icon(ui.painter(), rect, kind, color);
-}
-
-// ============================================================================
-// Application State & Runtime Wiring
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ModelFilter {
@@ -254,7 +81,7 @@ pub struct VocalizeApp {
     pub(crate) dictation_target: DictationTarget,
     pub(crate) active_target: DictationTarget,
     pub(crate) committed_transcript: String,
-    pub(crate) transcript_cursor_to_end: bool,
+    pub(crate) transcript: transcript::Transcript,
     pub(crate) interim_transcript: String,
     pub(crate) last_spoken_snippet: String,
     pub(crate) detected_language: Option<String>,
@@ -324,7 +151,7 @@ impl VocalizeApp {
             dictation_target: DictationTarget::Playground,
             active_target: DictationTarget::Playground,
             committed_transcript: String::new(),
-            transcript_cursor_to_end: false,
+            transcript: transcript::Transcript::new(),
             interim_transcript: String::new(),
             last_spoken_snippet: String::new(),
             detected_language: None,
@@ -401,6 +228,13 @@ impl VocalizeApp {
         self.controller.set_hotkey_paused(false);
         self.save_config();
         self.set_banner(format!("Global shortcut updated to {label}"), false);
+    }
+
+    fn model_name(&self, id: &str) -> String {
+        self.catalog
+            .iter()
+            .find(|m| m.id == id)
+            .map_or_else(|| id.to_owned(), |m| models_view::split_name(m).0.to_owned())
     }
 
     pub(crate) fn active_model_info(&self) -> Option<&ModelInfo> {
@@ -485,7 +319,7 @@ impl VocalizeApp {
             self.config.language = info.languages[0].clone();
         }
         self.save_config();
-        self.set_banner(format!("Active model set to {}", info.id), false);
+        self.set_banner(format!("Now using {}", models_view::split_name(info).0), false);
     }
 
     pub(crate) fn start_dictation(&mut self, target: DictationTarget) {
@@ -524,13 +358,7 @@ impl VocalizeApp {
                         if self.active_target == DictationTarget::Playground {
                             let trimmed = text.trim();
                             if !trimmed.is_empty() {
-                                if !self.committed_transcript.is_empty()
-                                    && !self.committed_transcript.ends_with(char::is_whitespace)
-                                {
-                                    self.committed_transcript.push(' ');
-                                }
-                                self.committed_transcript.push_str(trimmed);
-                                self.transcript_cursor_to_end = true;
+                                append_phrase(&mut self.committed_transcript, trimmed);
                                 self.last_spoken_snippet = trimmed.to_string();
                             }
                             self.interim_transcript.clear();
@@ -591,13 +419,13 @@ impl VocalizeApp {
                 }
                 DownloadEvent::Completed { model_id, .. } => {
                     self.active_downloads.remove(&model_id);
-                    self.set_banner(format!("Downloaded and installed '{model_id}'"), false);
+                    self.set_banner(format!("Downloaded {}", self.model_name(&model_id)), false);
                 }
                 DownloadEvent::Failed { model_id, error } => {
                     self.active_downloads.remove(&model_id);
                     if !error.to_ascii_lowercase().contains("cancelled") {
                         self.set_banner(
-                            format!("Download failed for '{model_id}': {error}"),
+                            format!("Could not download {}: {error}", self.model_name(&model_id)),
                             true,
                         );
                     }
@@ -614,16 +442,16 @@ impl VocalizeApp {
         }
     }
 
-    /// The window has no system title bar, so this one bar carries the name, the
-    /// navigation, the recording state and the window controls.
+    /// The window has no system title bar, so this one carries the name and the window
+    /// controls, and moves the window.
     fn show_title_bar(&mut self, ctx: &egui::Context, p: &Palette) {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         egui::TopBottomPanel::top("title_bar")
-            .exact_height(44.0)
+            .exact_height(38.0)
             .show_separator_line(false)
-            .frame(Frame::new().fill(p.desk))
+            .frame(Frame::new().fill(p.chrome))
             .show(ctx, |ui| {
-                // Registered first so that tabs and buttons on top of it win the pointer.
+                // Registered first so that the buttons on top of it win the pointer.
                 let bar = ui.interact(
                     ui.max_rect(),
                     ui.id().with("drag"),
@@ -635,102 +463,179 @@ impl VocalizeApp {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
 
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.add_space(18.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Vocalize").font(kit::serif(22.0)).color(p.ink),
-                        )
-                        .selectable(false),
-                    );
-                    ui.add_space(20.0);
+                let name = ui
+                    .painter()
+                    .layout_no_wrap("Vocalize".to_owned(), kit::bold(14.0), p.ink);
+                let center = ui.max_rect().center();
+                let left = center.x - (name.size().x + 24.0) * 0.5;
+                let at = egui::pos2(left + 9.0, center.y);
+                kit::paint_icon(ui.painter(), at, 18.0, Icon::Waveform, p.accent);
+                let at = egui::pos2(left + 24.0, center.y - name.size().y * 0.5);
+                ui.painter().galley(at, name, p.ink);
 
-                    let models_label = match self.active_downloads.len() {
-                        0 => "Models".to_owned(),
-                        n => format!("Models ({n} downloading)"),
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let close_hint = if self.config.run_in_background {
+                        "Close window, keep the shortcut working"
+                    } else {
+                        "Quit Vocalize"
                     };
-                    for (section, label) in [
-                        (NavSection::Playground, "Dictate"),
-                        (NavSection::Models, models_label.as_str()),
-                        (NavSection::Settings, "Settings"),
-                    ] {
-                        if kit::tab(ui, p, label, self.active_section == section).clicked() {
-                            self.active_section = section;
-                        }
+                    if window_control(ui, p, WindowControl::Close, close_hint).clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let close_hint = if self.config.run_in_background {
-                            "Close window, keep the shortcut working"
-                        } else {
-                            "Quit Vocalize"
-                        };
-                        if window_control(ui, p, WindowControl::Close, close_hint).clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                        }
-                        let (kind, hint) = if maximized {
-                            (WindowControl::Restore, "Restore")
-                        } else {
-                            (WindowControl::Maximize, "Maximize")
-                        };
-                        if window_control(ui, p, kind, hint).clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                        }
-                        if window_control(ui, p, WindowControl::Minimize, "Minimize").clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                        }
-                        ui.add_space(12.0);
-                        self.show_recording_state(ui, p);
-                    });
+                    let (kind, hint) = if maximized {
+                        (WindowControl::Restore, "Restore")
+                    } else {
+                        (WindowControl::Maximize, "Maximize")
+                    };
+                    if window_control(ui, p, kind, hint).clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if window_control(ui, p, WindowControl::Minimize, "Minimize").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
                 });
             });
     }
 
-    fn show_recording_state(&self, ui: &mut Ui, p: &Palette) {
-        let (label, color) = match (self.dictation_state, self.active_target) {
-            (DictationState::Idle, _) => return,
-            (DictationState::LoadingModel, _) => ("Loading voice model", p.ink_soft),
-            (DictationState::Listening, DictationTarget::SystemWide) => {
-                ("Recording for another app", p.red)
-            }
-            (DictationState::Listening, DictationTarget::Playground) => ("Recording", p.red),
-            (DictationState::Finalizing, _) => ("Finishing the last words", p.ink_soft),
-        };
-        ui.add(
-            egui::Label::new(RichText::new(label).font(kit::bold(kit::SMALL)).color(color))
-                .selectable(false),
-        );
-        let (dot, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 5.0, color);
+    fn show_sidebar(&mut self, ctx: &egui::Context, p: &Palette) {
+        egui::SidePanel::left("sidebar")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_width(224.0)
+            .frame(
+                Frame::new()
+                    .fill(p.chrome)
+                    .inner_margin(Margin { left: 10, right: 10, top: 10, bottom: 12 }),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let downloads = Some(self.active_downloads.len()).filter(|&n| n > 0);
+                for (section, icon, label, count) in [
+                    (NavSection::Playground, Icon::Mic, "Dictate", None),
+                    (NavSection::Models, Icon::Models, "Models", downloads),
+                    (NavSection::Settings, Icon::Settings, "Settings", None),
+                ] {
+                    let active = self.active_section == section;
+                    if kit::nav_item(ui, p, icon, label, count, active).clicked() {
+                        self.active_section = section;
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    if kit::nav_item(ui, p, Icon::Power, "Quit Vocalize", None, false).clicked() {
+                        self.force_quit = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    let (icon, label, next) = match self.config.theme {
+                        ThemePreference::Auto => {
+                            (Icon::Desktop, "System theme", ThemePreference::Light)
+                        }
+                        ThemePreference::Light => (Icon::Sun, "Light theme", ThemePreference::Dark),
+                        ThemePreference::Dark => (Icon::Moon, "Dark theme", ThemePreference::Auto),
+                    };
+                    if kit::nav_item(ui, p, icon, label, None, false).clicked() {
+                        self.set_theme_preference(ctx, next);
+                    }
+                    ui.add_space(6.0);
+                    self.show_status(ui, p);
+                });
+            });
     }
 
+    /// What the microphone is doing now, visible from every page.
+    fn show_status(&self, ui: &mut Ui, p: &Palette) {
+        let listening = self.dictation_state == DictationState::Listening;
+        let (label, detail) = match (self.dictation_state, self.active_target) {
+            (DictationState::Idle, _) if self.config.global_shortcut_enabled => {
+                ("Ready", self.config.shortcut.display_label())
+            }
+            (DictationState::Idle, _) => ("Ready", "Shortcut is off".to_owned()),
+            (DictationState::LoadingModel, _) => ("Loading", "Voice model".to_owned()),
+            (DictationState::Listening, DictationTarget::SystemWide) => {
+                ("Recording", "Into another app".to_owned())
+            }
+            (DictationState::Listening, DictationTarget::Playground) => {
+                ("Recording", "Into this page".to_owned())
+            }
+            (DictationState::Finalizing, _) => ("Finishing", "Last words".to_owned()),
+        };
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Label,
+                true,
+                format!("{label}. {detail}"),
+            )
+        });
+        let painter = ui.painter();
+        painter.rect_filled(rect, kit::CARD_RADIUS, p.page);
+
+        let center = rect.left_center() + Vec2::new(30.0, 0.0);
+        let (fill, fg) = if listening {
+            // The ring follows the voice, like a speaking indicator in a call.
+            let ring = 18.0 + self.audio_level * 6.0;
+            painter.circle_filled(center, ring, p.red_fill.gamma_multiply(0.4));
+            (p.red_fill, Color32::WHITE)
+        } else {
+            (p.raised, p.ink)
+        };
+        painter.circle_filled(center, 18.0, fill);
+        kit::paint_icon(painter, center, 19.0, Icon::Mic, fg);
+
+        let left = rect.left() + 58.0;
+        let painter = painter.with_clip_rect(rect.shrink(6.0));
+        painter.text(
+            egui::pos2(left, rect.center().y - 9.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            kit::bold(kit::BODY),
+            if listening { p.red } else { p.ink },
+        );
+        painter.text(
+            egui::pos2(left, rect.center().y + 10.0),
+            egui::Align2::LEFT_CENTER,
+            detail,
+            egui::FontId::proportional(12.5),
+            p.soft,
+        );
+    }
+
+    /// Short message that floats over the page, so that nothing below it moves.
     fn show_notice(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some((msg, is_error)) = self.status_banner.clone() else {
             return;
         };
         let mut dismiss = false;
-        egui::TopBottomPanel::top("notice")
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(p.shade)
-                    .inner_margin(Margin::symmetric(18, 6)),
-            )
+        egui::Area::new("notice".into())
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [112.0, 50.0])
             .show(ctx, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    dismiss = kit::button(ui, p, kit::Tone::Plain, None, "Dismiss").clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let (icon, color) = if is_error {
-                            (IconKind::Alert, p.red)
-                        } else {
-                            (IconKind::Check, p.ink)
-                        };
-                        draw_icon(ui, 16.0, icon, color);
-                        ui.add(egui::Label::new(RichText::new(msg).color(color)).wrap());
+                Frame::new()
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0_f32, if is_error { p.red } else { p.line }))
+                    .corner_radius(kit::CARD_RADIUS)
+                    .shadow(ui.visuals().popup_shadow)
+                    .inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon, color) = if is_error {
+                                (Icon::Alert, p.red)
+                            } else {
+                                (Icon::Check, p.accent)
+                            };
+                            kit::icon(ui, 20.0, icon, color);
+                            let galley = ui.painter().layout(
+                                msg,
+                                egui::FontId::proportional(kit::BODY),
+                                p.ink,
+                                420.0,
+                            );
+                            ui.label(galley);
+                            dismiss = kit::icon_button(ui, p, Icon::Close, "Dismiss").clicked();
+                        });
                     });
-                });
             });
         if dismiss {
             self.status_banner = None;
@@ -753,8 +658,8 @@ fn window_control(ui: &mut Ui, p: &Palette, kind: WindowControl, hint: &str) -> 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
     let (fill, fg) = match (resp.hovered(), kind) {
         (true, WindowControl::Close) => (p.red_fill, Color32::WHITE),
-        (true, _) => (p.shade, p.ink),
-        _ => (Color32::TRANSPARENT, p.ink_soft),
+        (true, _) => (p.raised, p.ink),
+        _ => (Color32::TRANSPARENT, p.soft),
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
@@ -762,7 +667,7 @@ fn window_control(ui: &mut Ui, p: &Palette, kind: WindowControl, hint: &str) -> 
         painter.rect_stroke(
             rect,
             CornerRadius::ZERO,
-            Stroke::new(2.0_f32, p.pen),
+            Stroke::new(2.0_f32, p.accent),
             StrokeKind::Inside,
         );
     }
@@ -855,23 +760,28 @@ impl eframe::App for VocalizeApp {
         }
 
         let p = Palette::for_mode(self.dark_mode);
+        // Behind the rounded corner of the page.
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(
+            ctx.screen_rect(),
+            CornerRadius::ZERO,
+            p.chrome,
+        );
         self.show_title_bar(ctx, &p);
-        self.show_notice(ctx, &p);
-
-        // The dictation page runs to the window edge; the other screens keep a margin.
-        let margin = if self.active_section == NavSection::Playground {
-            Margin::ZERO
-        } else {
-            Margin::symmetric(32, 24)
-        };
+        self.show_sidebar(ctx, &p);
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.sheet).inner_margin(margin))
+            .frame(
+                Frame::new()
+                    .fill(p.page)
+                    .corner_radius(CornerRadius { nw: 12, ..CornerRadius::ZERO })
+                    .inner_margin(Margin { left: 32, right: 24, top: 24, bottom: 0 }),
+            )
             .show(ctx, |ui| match self.active_section {
                 NavSection::Playground => playground::show(self, ui, &p),
                 NavSection::Models => models_view::show(self, ui, &p),
                 NavSection::Settings => settings_view::show(self, ui, &p),
             });
 
+        self.show_notice(ctx, &p);
         settings_view::show_shortcut_capture_modal(self, ctx, &p);
 
         // Outline that the missing system frame would have drawn.
@@ -879,7 +789,7 @@ impl eframe::App for VocalizeApp {
             .rect_stroke(
                 ctx.screen_rect(),
                 CornerRadius::ZERO,
-                Stroke::new(1.0_f32, p.rule),
+                Stroke::new(1.0_f32, p.line),
                 StrokeKind::Inside,
             );
         // Last, so its cursor wins over the widgets below the edge.

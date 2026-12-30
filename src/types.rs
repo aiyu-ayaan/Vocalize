@@ -231,6 +231,30 @@ pub enum HotkeyEvent {
     Released,
 }
 
+/// Characters of Chinese and Japanese, which are written without spaces.
+pub fn is_spaceless(c: char) -> bool {
+    matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// Appends a recognised phrase. Chinese and Japanese are written without spaces,
+/// so between two such characters none is added.
+pub fn append_phrase(text: &mut String, phrase: &str) {
+    let phrase = phrase.trim();
+    if let (Some(last), Some(first)) = (text.chars().last(), phrase.chars().next())
+        && !last.is_whitespace()
+        && !(is_spaceless(last) && is_spaceless(first))
+    {
+        text.push(' ');
+    }
+    text.push_str(phrase);
+}
+
+/// Words in any script, also in those that put no spaces between them.
+pub fn count_words(text: &str) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.unicode_words().count()
+}
+
 /// Diagnostic status of host Linux capabilities.
 #[derive(Debug, Clone, Default)]
 pub struct SystemDiagnostics {
@@ -240,4 +264,25 @@ pub struct SystemDiagnostics {
     pub uinput_detail: String,
     pub audio_backend: String,
     pub clipboard_tool: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phrases_join_as_their_script_is_written() {
+        let join = |a: &str, b: &str| {
+            let mut text = a.to_owned();
+            append_phrase(&mut text, b);
+            text
+        };
+        assert_eq!(join("", " hello "), "hello");
+        assert_eq!(join("hello", "world"), "hello world");
+        assert_eq!(join("line\n", "next"), "line\nnext");
+        assert_eq!(join("\u{4F60}\u{597D}\u{3002}", "\u{8C22}"), "\u{4F60}\u{597D}\u{3002}\u{8C22}");
+        assert_eq!(join("\u{0646}\u{0645}", "\u{0622}\u{067E}"), "\u{0646}\u{0645} \u{0622}\u{067E}");
+        assert_eq!(count_words("ask not, what"), 3);
+        assert_eq!(count_words("\u{4F60}\u{597D}"), 2);
+    }
 }
