@@ -1,6 +1,6 @@
 # Vocalize UI Design
 
-Vocalize uses [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates.io/crates/egui) (`0.31`) for a responsive, low-overhead native desktop interface.
+Vocalize uses [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates.io/crates/egui) (`0.31`) for a responsive, low-overhead native desktop interface, styled according to the `ui-ux-pro-max` Swiss Minimalism design system in `design-system/vocalize/MASTER.md` (Light & Dark themes, `#DC2626` recording primary, `#2563EB` action accent, 4/8px spacing rhythm, and custom `egui::Painter` vector icons).
 
 ## Layout & Navigation
 

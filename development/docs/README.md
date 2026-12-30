@@ -1,6 +1,6 @@
 # Vocalize Documentation
 
-**Vocalize** is a local, on-device Rust desktop speech-to-text (STT) and system-wide voice-typing application for Linux, powered by [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) via the [`tinyasr`](https://github.com/dkaraush/tinyasr) Rust crate.
+**Vocalize** is a local, on-device Rust desktop speech-to-text (STT) and system-wide voice-typing application for Linux, powered by [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) via the vendored [`tinyasr`](https://github.com/dkaraush/tinyasr) Rust crate (`crates/tinyasr`, source-only without upstream model blobs).
 
 ## Key Capabilities
 
