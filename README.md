@@ -10,7 +10,11 @@
 
 A local, on-device voice typing desktop application written in Rust, powered by [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) (`tinyasr` quantized INT4 Zipformer + Silero VAD + optional TinyLID). Zero cloud dependency, zero API keys, and system-wide dictation directly into browsers, editors, and terminals.
 
-- **100% On-Device Speech-to-Text**: Runs quantized INT4 Zipformer models locally on CPU (~28–38 MiB per pack) across **75 languages** (38 downloadable packs) plus optional **TinyLID** automatic language detection
+- **100% On-Device Multi-Engine Speech-to-Text**:
+  - **TinyASR** (Apache-2.0): Quantized INT4 Zipformer (~28–38 MiB per pack) across **75 languages** (38 downloadable packs) with live streaming + optional **TinyLID**
+  - **NVIDIA Parakeet V3 INT8** (CC-BY-4.0, via `transcribe-rs` ONNX): ~671 MiB, 25 European languages with automatic language detection
+  - **Moonshine Base** (MIT, via `transcribe-rs` ONNX): ~245 MiB, fast English dictation
+  - **SenseVoice INT8** (Apache-2.0, via `transcribe-rs` ONNX): ~230 MiB, multilingual EN/ZH/JA/KO/YUE
 - **System-Wide Voice Typing**: Dictate into any focused window (Google Chrome, VS Code, GNOME Terminal, CLIs, editors) across Wayland, X11, and Windows
 - **Global Hotkeys (`evdev` / Win32)**: Configurable shortcut (default `Ctrl + Alt + Space`) with **Toggle** and **Push-to-Talk** modes, plus an interactive **Map Shortcut** modal pop-up to record key combinations live
 - **Modifier-Safe Text Injection**: Queries the Linux kernel (`EVIOCGKEY`) before every virtual keystroke so physically held `Ctrl`/`Alt`/`Super` keys never combine with injected text to trigger OS shortcuts
@@ -121,4 +125,7 @@ On first launch, open **Models** (or click **Download Required Models** in Playg
 
 - **Vocalize**: [Apache License 2.0](LICENSE)
 - **TinyASR (`crates/tinyasr` & model weights)**: [Apache License 2.0](crates/tinyasr/LICENSE) (`TelegramMessenger/TinyASR`)
+- **NVIDIA Parakeet V3 (`parakeet-tdt-0.6b-v3` ONNX)**: CC-BY-4.0 (Attribution: NVIDIA NeMo / `istupakov/onnx-asr`)
+- **Moonshine Base (ONNX)**: MIT License (UsefulSensors)
+- **SenseVoice (ONNX)**: Apache License 2.0 (FunASR / sherpa-onnx)
 - **Silero VAD (`silero_vad.onnx`)**: MIT License

@@ -9,7 +9,7 @@ use crate::injector;
 use crate::models::{self, ModelManager};
 use crate::theme;
 use crate::types::{
-    DictationState, DictationTarget, DownloadEvent, ModelInfo, ModelKind, NavSection,
+    DictationState, DictationTarget, DownloadEvent, ModelEngine, ModelInfo, ModelKind, NavSection,
     SystemDiagnostics, ThemePreference, TranscriptEvent,
 };
 use crossbeam_channel::{Receiver, Sender};
@@ -826,8 +826,9 @@ impl VocalizeApp {
         self.model_manager
             .download_model_async(info.clone(), self.download_tx.clone(), cancel);
 
-        // Automatically ensure Silero VAD is downloaded alongside any ASR pack
+        // Automatically ensure Silero VAD is downloaded alongside any TinyASR pack
         if info.kind == ModelKind::AsrPack
+            && info.engine == ModelEngine::TinyAsr
             && !self.model_manager.is_vad_installed()
             && !self.active_downloads.contains_key("silero_vad")
         {

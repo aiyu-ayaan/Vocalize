@@ -3,7 +3,7 @@ use super::{
     card_frame, draw_icon, paint_icon, pill_badge, section_header, styled_action_button,
 };
 use crate::models::ModelManager;
-use crate::types::{DictationState, DictationTarget, NavSection};
+use crate::types::{DictationState, DictationTarget, ModelEngine, NavSection};
 use egui::{
     Align, Color32, ComboBox, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
@@ -99,9 +99,12 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
 
     ui.add_space(SPACE_MD);
 
-    // Callout banner if active model or Silero VAD is missing
+    // Callout banner if active model or (for TinyASR) Silero VAD is missing
     let missing_asr = !app.is_active_model_installed();
-    let missing_vad = !app.model_manager.is_vad_installed();
+    let needs_vad = app
+        .active_model_info()
+        .is_none_or(|m| m.engine == ModelEngine::TinyAsr);
+    let missing_vad = needs_vad && !app.model_manager.is_vad_installed();
     if missing_asr || missing_vad {
         show_missing_model_callout(app, ui, t, missing_asr, missing_vad);
         ui.add_space(SPACE_MD);

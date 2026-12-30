@@ -4,7 +4,7 @@ use super::{
     styled_action_button,
 };
 use crate::models::ModelManager;
-use crate::types::{ModelInfo, ModelKind};
+use crate::types::{ModelEngine, ModelInfo, ModelKind};
 use egui::{
     Align, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, ProgressBar, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
@@ -263,14 +263,30 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
 
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
+                                if info.kind == ModelKind::AsrPack {
+                                    let (eng_bg, eng_fg) = if info.engine == ModelEngine::TinyAsr {
+                                        (t.muted_bg, t.muted_fg)
+                                    } else {
+                                        (t.success_bg, t.success)
+                                    };
+                                    pill_badge(ui, info.engine.display_badge(), eng_bg, eng_fg, None);
+                                }
                                 if info.languages.is_empty() {
                                     let role = match info.kind {
-                                        ModelKind::Vad => "VAD · Required",
+                                        ModelKind::Vad => "VAD · Required for TinyASR",
                                         ModelKind::Lid => "LID · Auto-Detect",
                                         ModelKind::Paragraph => "Paragraph Formatter",
                                         ModelKind::AsrPack => "ASR",
                                     };
                                     pill_badge(ui, role, t.muted_bg, t.muted_fg, None);
+                                } else if info.languages.len() > 8 {
+                                    pill_badge(
+                                        ui,
+                                        &format!("{} languages", info.languages.len()),
+                                        t.muted_bg,
+                                        t.fg,
+                                        Some(t.border),
+                                    );
                                 } else {
                                     for lang in &info.languages {
                                         pill_badge(
