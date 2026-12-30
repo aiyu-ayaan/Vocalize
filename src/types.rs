@@ -91,7 +91,7 @@ impl ShortcutConfig {
     }
 }
 
-/// Kind of downloadable artifact from TelegramMessenger/TinyASR.
+/// Kind of downloadable artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelKind {
     AsrPack,
@@ -100,23 +100,50 @@ pub enum ModelKind {
     Paragraph,
 }
 
-/// Metadata for a single downloadable model pack in the Hugging Face catalog.
+/// Inference runtime backing an ASR model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ModelEngine {
+    #[default]
+    TinyAsr,
+    Parakeet,
+    Moonshine,
+    SenseVoice,
+}
+
+impl ModelEngine {
+    pub fn display_badge(&self) -> &'static str {
+        match self {
+            Self::TinyAsr => "TinyASR",
+            Self::Parakeet => "Parakeet ONNX",
+            Self::Moonshine => "Moonshine ONNX",
+            Self::SenseVoice => "SenseVoice ONNX",
+        }
+    }
+}
+
+/// Metadata for a single downloadable model pack in the catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInfo {
-    /// Unique identifier, e.g. "en-es-it-pt" or "silero_vad".
+    /// Unique identifier, e.g. "en-es-it-pt" or "parakeet-tdt-0.6b-v3".
     pub id: String,
     /// Human-readable display name.
     pub name: String,
-    /// File name under `models/` on Hugging Face, e.g. "en-es-it-pt.tzf.gz".
+    /// File name under `models/` on Hugging Face (for single-file TinyASR packs).
     pub remote_filename: String,
-    /// Uncompressed file name stored locally, e.g. "en-es-it-pt.tzf".
+    /// Local file name or directory name stored under `~/.local/share/vocalize/models/`.
     pub local_filename: String,
-    /// Approximate compressed download size in bytes.
+    /// Approximate download size in bytes.
     pub compressed_bytes: u64,
     /// Language codes supported by this pack (empty for VAD/LID/Paragraph).
     pub languages: Vec<String>,
     /// Model role.
     pub kind: ModelKind,
+    /// Inference engine (TinyASR streaming vs ONNX models via transcribe-rs).
+    #[serde(default)]
+    pub engine: ModelEngine,
+    /// For directory-based ONNX models: list of `(download_url, local_relative_filename)`.
+    #[serde(default)]
+    pub files: Vec<(String, String)>,
 }
 
 impl ModelInfo {

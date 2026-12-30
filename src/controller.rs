@@ -6,7 +6,8 @@ use crate::injector::{TextInjector, compute_commit_remainder, compute_stable_app
 use crate::models::ModelManager;
 use crate::theme;
 use crate::types::{
-    DictationState, DictationTarget, HotkeyEvent, HotkeyMode, ShortcutConfig, TranscriptEvent,
+    DictationState, DictationTarget, HotkeyEvent, HotkeyMode, ModelEngine, ShortcutConfig,
+    TranscriptEvent,
 };
 use crossbeam_channel::{Receiver, Sender, select};
 use std::collections::VecDeque;
@@ -215,7 +216,7 @@ fn supervisor_loop(
             });
             return;
         }
-        if !model_manager.is_vad_installed() {
+        if model_info.engine == ModelEngine::TinyAsr && !model_manager.is_vad_installed() {
             let _ = event_tx.send(ControllerEvent::Notice {
                 message: "Silero VAD is not installed. Download it in Models.".to_string(),
                 is_error: true,
@@ -223,13 +224,17 @@ fn supervisor_loop(
             return;
         }
 
-        let lid_path = if config.auto_detect_language && model_manager.lid_path().exists() {
+        let lid_path = if model_info.engine == ModelEngine::TinyAsr
+            && config.auto_detect_language
+            && model_manager.lid_path().exists()
+        {
             Some(model_manager.lid_path())
         } else {
             None
         };
 
         let cfg = DictationConfig {
+            engine: model_info.engine,
             asr_path: model_manager.model_path(&model_info),
             vad_path: model_manager.vad_path(),
             lid_path,

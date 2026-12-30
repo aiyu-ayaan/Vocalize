@@ -7,6 +7,9 @@ license = "Apache-2.0"
 
 [dependencies]
 tinyasr = { path = "crates/tinyasr" }
+transcribe-rs = { version = "0.3", features = ["onnx"] }
+# Pin ort RC to match transcribe-rs 0.3.x Session::builder() signature
+ort = "=2.0.0-rc.12"
 eframe = "0.31"
 egui = "0.31"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }

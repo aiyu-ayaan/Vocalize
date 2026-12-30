@@ -1,4 +1,4 @@
-use crate::types::{DownloadEvent, ModelInfo, ModelKind};
+use crate::types::{DownloadEvent, ModelEngine, ModelInfo, ModelKind};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::Sender;
 use flate2::read::GzDecoder;
@@ -18,14 +18,108 @@ fn asr_pack(id: &str, name: &str, compressed_bytes: u64, languages: &[&str]) -> 
         compressed_bytes,
         languages: languages.iter().map(|s| (*s).to_string()).collect(),
         kind: ModelKind::AsrPack,
+        engine: ModelEngine::TinyAsr,
+        files: Vec::new(),
     }
 }
 
-/// Complete catalog of downloadable models from `TelegramMessenger/TinyASR`:
-/// all 38 ASR language packs plus Silero VAD, TinyLID, and TinyPar.
+fn onnx_model(
+    id: &str,
+    name: &str,
+    engine: ModelEngine,
+    compressed_bytes: u64,
+    languages: &[&str],
+    files: &[(&str, &str)],
+) -> ModelInfo {
+    ModelInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        remote_filename: String::new(),
+        local_filename: id.to_string(),
+        compressed_bytes,
+        languages: languages.iter().map(|s| (*s).to_string()).collect(),
+        kind: ModelKind::AsrPack,
+        engine,
+        files: files
+            .iter()
+            .map(|(url, rel)| ((*url).to_string(), (*rel).to_string()))
+            .collect(),
+    }
+}
+
+/// Complete catalog of downloadable models:
+/// 3 free open-source ONNX engines (NVIDIA Parakeet V3, Moonshine Base, SenseVoice)
+/// plus all 38 TinyASR language packs and Silero VAD, TinyLID, and TinyPar.
 pub fn catalog() -> Vec<ModelInfo> {
     vec![
-        // 38 ASR packs
+        // Free open-source ONNX engines (via transcribe-rs)
+        onnx_model(
+            "parakeet-tdt-0.6b-v3",
+            "NVIDIA Parakeet V3 (INT8 · CC-BY-4.0 · 25 European languages)",
+            ModelEngine::Parakeet,
+            671_000_000,
+            &[
+                "auto", "en", "de", "fr", "es", "it", "pt", "ru", "uk", "nl", "pl", "cs", "sk",
+                "hu", "ro", "bg", "hr", "sl", "lv", "lt", "et", "fi", "sv", "da", "el", "mt",
+            ],
+            &[
+                (
+                    "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/encoder-model.int8.onnx",
+                    "encoder-model.int8.onnx",
+                ),
+                (
+                    "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/decoder_joint-model.int8.onnx",
+                    "decoder_joint-model.int8.onnx",
+                ),
+                (
+                    "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/nemo128.onnx",
+                    "nemo128.onnx",
+                ),
+                (
+                    "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/vocab.txt",
+                    "vocab.txt",
+                ),
+            ],
+        ),
+        onnx_model(
+            "moonshine-base",
+            "Moonshine Base (ONNX · MIT · Fast English)",
+            ModelEngine::Moonshine,
+            245_000_000,
+            &["en"],
+            &[
+                (
+                    "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/onnx/encoder_model.onnx",
+                    "encoder_model.onnx",
+                ),
+                (
+                    "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/onnx/decoder_model_merged.onnx",
+                    "decoder_model_merged.onnx",
+                ),
+                (
+                    "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/tokenizer.json",
+                    "tokenizer.json",
+                ),
+            ],
+        ),
+        onnx_model(
+            "sense-voice-int8",
+            "SenseVoice (INT8 ONNX · Apache-2.0 · EN/ZH/JA/KO/YUE)",
+            ModelEngine::SenseVoice,
+            230_000_000,
+            &["auto", "en", "zh", "ja", "ko", "yue"],
+            &[
+                (
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+                    "model.int8.onnx",
+                ),
+                (
+                    "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+                    "tokens.txt",
+                ),
+            ],
+        ),
+        // 38 TinyASR packs
         asr_pack(
             "en-es-it-pt",
             "English, Spanish, Italian, Portuguese",
@@ -118,6 +212,8 @@ pub fn catalog() -> Vec<ModelInfo> {
             compressed_bytes: 1_936_861,
             languages: Vec::new(),
             kind: ModelKind::Vad,
+            engine: ModelEngine::TinyAsr,
+            files: Vec::new(),
         },
         ModelInfo {
             id: "tinylid".to_string(),
@@ -127,6 +223,8 @@ pub fn catalog() -> Vec<ModelInfo> {
             compressed_bytes: 3_877_996,
             languages: Vec::new(),
             kind: ModelKind::Lid,
+            engine: ModelEngine::TinyAsr,
+            files: Vec::new(),
         },
         ModelInfo {
             id: "tinypar".to_string(),
@@ -136,6 +234,8 @@ pub fn catalog() -> Vec<ModelInfo> {
             compressed_bytes: 714_826,
             languages: Vec::new(),
             kind: ModelKind::Paragraph,
+            engine: ModelEngine::TinyAsr,
+            files: Vec::new(),
         },
     ]
 }
@@ -187,17 +287,35 @@ impl ModelManager {
 
     pub fn installed_size_bytes(&self, info: &ModelInfo) -> Option<u64> {
         let path = self.model_path(info);
-        let meta = fs::metadata(path).ok()?;
-        if meta.is_file() {
-            Some(meta.len())
+        if info.files.is_empty() {
+            let meta = fs::metadata(path).ok()?;
+            if meta.is_file() {
+                Some(meta.len())
+            } else {
+                None
+            }
         } else {
-            None
+            if !path.is_dir() {
+                return None;
+            }
+            let mut total = 0u64;
+            for (_, rel) in &info.files {
+                let meta = fs::metadata(path.join(rel)).ok()?;
+                if !meta.is_file() || meta.len() == 0 {
+                    return None;
+                }
+                total += meta.len();
+            }
+            Some(total)
         }
     }
 
     pub fn delete_model(&self, info: &ModelInfo) -> Result<()> {
         let path = self.model_path(info);
-        if path.exists() {
+        if path.is_dir() {
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("failed to remove model directory {}", path.display()))?;
+        } else if path.exists() {
             fs::remove_file(&path)
                 .with_context(|| format!("failed to remove model file {}", path.display()))?;
         }
@@ -245,6 +363,10 @@ fn download_and_install(
 ) -> Result<()> {
     fs::create_dir_all(models_dir)
         .with_context(|| format!("failed to create models directory {}", models_dir.display()))?;
+
+    if !info.files.is_empty() {
+        return download_multi_file_model(info, final_path, tx, cancel);
+    }
 
     let gz_tmp = models_dir.join(format!("{}.gz.tmp", info.local_filename));
     let out_tmp = models_dir.join(format!("{}.tmp", info.local_filename));
@@ -360,6 +482,96 @@ fn download_and_install(
     Ok(())
 }
 
+/// Downloads a directory-based ONNX model (Parakeet, Moonshine, SenseVoice) file by file.
+fn download_multi_file_model(
+    info: &ModelInfo,
+    target_dir: &Path,
+    tx: &Sender<DownloadEvent>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    fs::create_dir_all(target_dir)
+        .with_context(|| format!("failed to create model directory {}", target_dir.display()))?;
+
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("Vocalize/0.1 (Multi-Engine STT Desktop)")
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .context("failed to build HTTP client")?;
+
+    let total_est = Some(info.compressed_bytes);
+    let _ = tx.send(DownloadEvent::Started {
+        model_id: info.id.clone(),
+        total_bytes: total_est,
+    });
+
+    let mut cumulative_downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    for (url, rel) in &info.files {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_dir_all(target_dir);
+            bail!("download cancelled");
+        }
+
+        let dst = target_dir.join(rel);
+        let tmp = target_dir.join(format!("{rel}.tmp"));
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut response = client
+            .get(url)
+            .send()
+            .with_context(|| format!("request failed for {url}"))?
+            .error_for_status()
+            .with_context(|| format!("HTTP error downloading {url}"))?;
+
+        let file =
+            File::create(&tmp).with_context(|| format!("failed to create {}", tmp.display()))?;
+        let mut writer = BufWriter::new(file);
+        let mut buf = [0u8; 64 * 1024];
+
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                drop(writer);
+                let _ = fs::remove_dir_all(target_dir);
+                bail!("download cancelled");
+            }
+            let n = match response.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    drop(writer);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e).context("network read error during ONNX model download");
+                }
+            };
+            writer
+                .write_all(&buf[..n])
+                .context("failed to write downloaded ONNX chunk")?;
+            cumulative_downloaded += n as u64;
+            if last_emit.elapsed() >= Duration::from_millis(50) {
+                let _ = tx.send(DownloadEvent::Progress {
+                    model_id: info.id.clone(),
+                    downloaded_bytes: cumulative_downloaded,
+                    total_bytes: total_est.map(|t| t.max(cumulative_downloaded)),
+                });
+                last_emit = Instant::now();
+            }
+        }
+        writer.flush().context("failed to flush ONNX file")?;
+        fs::rename(&tmp, &dst)
+            .with_context(|| format!("failed to rename {} to {}", tmp.display(), dst.display()))?;
+    }
+
+    let _ = tx.send(DownloadEvent::Progress {
+        model_id: info.id.clone(),
+        downloaded_bytes: cumulative_downloaded,
+        total_bytes: Some(cumulative_downloaded),
+    });
+    Ok(())
+}
+
 /// Decompresses a `.gz` file into `dst` while honouring `cancel`.
 pub(crate) fn decompress_gzip_file(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<()> {
     let input = File::open(src).with_context(|| format!("failed to open {}", src.display()))?;
@@ -407,9 +619,16 @@ mod tests {
     #[test]
     fn catalog_contains_all_38_asr_packs_and_3_aux_models() {
         let items = catalog();
-        assert_eq!(items.len(), 41);
+        assert_eq!(items.len(), 44);
 
-        let asr_count = items.iter().filter(|m| m.kind == ModelKind::AsrPack).count();
+        let tinyasr_count = items
+            .iter()
+            .filter(|m| m.kind == ModelKind::AsrPack && m.engine == ModelEngine::TinyAsr)
+            .count();
+        let onnx_count = items
+            .iter()
+            .filter(|m| m.kind == ModelKind::AsrPack && m.engine != ModelEngine::TinyAsr)
+            .count();
         let vad_count = items.iter().filter(|m| m.kind == ModelKind::Vad).count();
         let lid_count = items.iter().filter(|m| m.kind == ModelKind::Lid).count();
         let par_count = items
@@ -417,7 +636,8 @@ mod tests {
             .filter(|m| m.kind == ModelKind::Paragraph)
             .count();
 
-        assert_eq!(asr_count, 38);
+        assert_eq!(tinyasr_count, 38);
+        assert_eq!(onnx_count, 3);
         assert_eq!(vad_count, 1);
         assert_eq!(lid_count, 1);
         assert_eq!(par_count, 1);
@@ -426,15 +646,20 @@ mod tests {
         let mut ids = HashSet::new();
         for item in &items {
             assert!(ids.insert(item.id.clone()), "duplicate id {}", item.id);
-            assert!(item.remote_filename.ends_with(".gz"));
-            assert!(!item.local_filename.ends_with(".gz"));
-            assert!(item.download_url().starts_with(
-                "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
-            ));
-            if item.kind == ModelKind::AsrPack {
+            if item.engine == ModelEngine::TinyAsr {
+                assert!(item.remote_filename.ends_with(".gz"));
+                assert!(!item.local_filename.ends_with(".gz"));
+                assert!(item.download_url().starts_with(
+                    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+                ));
+                if item.kind == ModelKind::AsrPack {
+                    assert!(!item.languages.is_empty());
+                    assert_eq!(item.remote_filename, format!("{}.tzf.gz", item.id));
+                    assert_eq!(item.local_filename, format!("{}.tzf", item.id));
+                }
+            } else {
+                assert!(!item.files.is_empty());
                 assert!(!item.languages.is_empty());
-                assert_eq!(item.remote_filename, format!("{}.tzf.gz", item.id));
-                assert_eq!(item.local_filename, format!("{}.tzf", item.id));
             }
         }
     }

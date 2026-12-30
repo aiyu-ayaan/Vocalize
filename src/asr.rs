@@ -1,12 +1,17 @@
 use crate::audio::{AudioCapture, SAMPLE_RATE};
-use crate::types::{DictationState, TranscriptEvent};
+use crate::types::{DictationState, ModelEngine, TranscriptEvent};
 use anyhow::{Context, Result};
-use crossbeam_channel::{Receiver, Sender, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use transcribe_rs::onnx::moonshine::{MoonshineModel, MoonshineVariant};
+use transcribe_rs::onnx::parakeet::ParakeetModel;
+use transcribe_rs::onnx::sense_voice::SenseVoiceModel;
+use transcribe_rs::onnx::Quantization;
+use transcribe_rs::{SpeechModel, TranscribeOptions};
 
 /// Minimum buffered audio (~1.5 s) before running TinyLID auto-detection.
 const LID_MIN_SAMPLES: usize = (SAMPLE_RATE as usize) * 3 / 2;
@@ -14,6 +19,7 @@ const LID_MIN_SAMPLES: usize = (SAMPLE_RATE as usize) * 3 / 2;
 /// Configuration for a live dictation session.
 #[derive(Debug, Clone)]
 pub struct DictationConfig {
+    pub engine: ModelEngine,
     pub asr_path: PathBuf,
     pub vad_path: PathBuf,
     pub lid_path: Option<PathBuf>,
@@ -149,6 +155,9 @@ fn run_worker(
     event_tx: &Sender<TranscriptEvent>,
     stop_flag: &AtomicBool,
 ) -> Result<()> {
+    if cfg.engine != ModelEngine::TinyAsr {
+        return run_onnx_worker(cfg, event_tx, stop_flag);
+    }
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::LoadingModel));
 
     let threads = resolve_thread_count(cfg.threads);
@@ -313,6 +322,103 @@ fn run_worker(
     Ok(())
 }
 
+/// Runs ONNX STT models (NVIDIA Parakeet V3, Moonshine Base, SenseVoice) via `transcribe-rs`.
+fn run_onnx_worker(
+    cfg: DictationConfig,
+    event_tx: &Sender<TranscriptEvent>,
+    stop_flag: &AtomicBool,
+) -> Result<()> {
+    let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::LoadingModel));
+
+    let mut model: Box<dyn SpeechModel + Send> = match cfg.engine {
+        ModelEngine::Parakeet => Box::new(
+            ParakeetModel::load(&cfg.asr_path, &Quantization::Int8)
+                .map_err(|e| anyhow::anyhow!("failed to load Parakeet ONNX model: {e}"))?,
+        ),
+        ModelEngine::Moonshine => Box::new(
+            MoonshineModel::load(
+                &cfg.asr_path,
+                MoonshineVariant::Base,
+                &Quantization::default(),
+            )
+            .map_err(|e| anyhow::anyhow!("failed to load Moonshine ONNX model: {e}"))?,
+        ),
+        ModelEngine::SenseVoice => Box::new(
+            SenseVoiceModel::load(&cfg.asr_path, &Quantization::Int8)
+                .map_err(|e| anyhow::anyhow!("failed to load SenseVoice ONNX model: {e}"))?,
+        ),
+        ModelEngine::TinyAsr => unreachable!("TinyAsr handled in run_worker"),
+    };
+
+    if stop_flag.load(Ordering::Acquire) {
+        return Ok(());
+    }
+
+    let (sample_tx, sample_rx) = crossbeam_channel::unbounded::<Vec<f32>>();
+    let (level_tx, level_rx) = crossbeam_channel::bounded::<f32>(32);
+
+    let capture = AudioCapture::start(cfg.input_device.as_deref(), sample_tx, level_tx)
+        .context("failed to start audio capture")?;
+
+    let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Listening));
+
+    let mut recorded: Vec<f32> = Vec::with_capacity(SAMPLE_RATE as usize * 10);
+
+    while !stop_flag.load(Ordering::Acquire) {
+        drain_levels(&level_rx, event_tx);
+        match sample_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(frame) => recorded.extend_from_slice(&frame),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    // Brief 180 ms tail drain so the final spoken words in the PipeWire buffer are captured.
+    let tail_deadline = std::time::Instant::now() + Duration::from_millis(180);
+    while std::time::Instant::now() < tail_deadline {
+        drain_levels(&level_rx, event_tx);
+        match sample_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(frame) => recorded.extend_from_slice(&frame),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    capture.stop();
+    drain_levels(&level_rx, event_tx);
+    let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Finalizing));
+
+    while let Ok(frame) = sample_rx.try_recv() {
+        recorded.extend_from_slice(&frame);
+    }
+
+    if !recorded.is_empty() {
+        let lang = if cfg.auto_detect
+            || cfg.language.trim().is_empty()
+            || cfg.language.trim().eq_ignore_ascii_case("auto")
+        {
+            None
+        } else {
+            Some(cfg.language.clone())
+        };
+        let opts = TranscribeOptions {
+            language: lang,
+            ..Default::default()
+        };
+        let result = model
+            .transcribe(&recorded, &opts)
+            .map_err(|e| anyhow::anyhow!("ONNX transcription failed: {e}"))?;
+        let trimmed = result.text.trim();
+        if !trimmed.is_empty() {
+            let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+        }
+    }
+
+    let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
+    let _ = event_tx.send(TranscriptEvent::AudioLevel(0.0));
+    Ok(())
+}
+
 fn drain_levels(level_rx: &Receiver<f32>, event_tx: &Sender<TranscriptEvent>) {
     let mut latest = None;
     while let Ok(lvl) = level_rx.try_recv() {
@@ -363,6 +469,7 @@ mod tests {
     fn start_with_missing_models_emits_error_and_returns_to_idle() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let cfg = DictationConfig {
+            engine: ModelEngine::TinyAsr,
             asr_path: PathBuf::from("/nonexistent/model.tzf"),
             vad_path: PathBuf::from("/nonexistent/silero_vad.onnx"),
             lid_path: None,
