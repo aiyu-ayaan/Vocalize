@@ -182,7 +182,7 @@ fn supervisor_loop(
     let mut active_target = DictationTarget::Playground;
     let mut dictation_handle: Option<DictationHandle> = None;
     let mut hotkey_paused = false;
-    let mut pending_injections: VecDeque<String> = VecDeque::new();
+    let mut pending_injections: VecDeque<(usize, String)> = VecDeque::new();
     let mut session_committed = String::new();
     let mut live_typed = String::new();
 
@@ -435,20 +435,17 @@ fn supervisor_loop(
                                 } else {
                                     trimmed.to_string()
                                 };
-                                if !live_typed.is_empty()
-                                    && payload.is_ascii()
-                                    && !modifiers_held.load(Ordering::Relaxed)
-                                {
+                                if !live_typed.is_empty() && payload.is_ascii() {
                                     let (bs, suffix) = compute_live_diff(&live_typed, &payload);
-                                    if let Err(err) =
-                                        injector.apply_live_diff(bs, suffix, &modifiers_held)
-                                    {
-                                        warn!("Live typing finalize failed: {err:#}");
+                                    let suffix_owned = suffix.to_string();
+                                    live_typed.clear();
+                                    if bs > 0 || !suffix_owned.is_empty() {
+                                        pending_injections.push_back((bs, suffix_owned));
                                     }
-                                    live_typed.clear();
                                 } else {
+                                    let bs = live_typed.chars().count();
                                     live_typed.clear();
-                                    pending_injections.push_back(payload);
+                                    pending_injections.push_back((bs, payload));
                                 }
                             }
                         }
@@ -460,23 +457,40 @@ fn supervisor_loop(
             default(Duration::from_millis(20)) => {}
         }
 
-        // Flush all queued system-wide text as one combined payload once Ctrl/Alt/Super are released.
+        // Flush all queued system-wide edits once Ctrl/Alt/Super are released.
         if !pending_injections.is_empty() && !modifiers_held.load(Ordering::Relaxed) {
             wait_for_modifiers_released(&modifiers_held, Duration::from_millis(200));
             if !modifiers_held.load(Ordering::Relaxed) {
-                let mut combined = String::new();
-                while let Some(part) = pending_injections.pop_front() {
-                    combined.push_str(&part);
-                }
-                if !combined.is_empty() {
-                    if let Err(err) =
-                        injector.inject_text(&combined, config.injection_mode, &modifiers_held)
-                    {
-                        warn!("System-wide text injection failed: {err:#}");
-                        let _ = event_tx.send(ControllerEvent::Notice {
-                            message: format!("Text injection failed: {err}"),
-                            is_error: true,
-                        });
+                while let Some((bs, text)) = pending_injections.pop_front() {
+                    if bs > 0 {
+                        if let Err(err) = injector.apply_live_diff(bs, &text, &modifiers_held) {
+                            warn!("System-wide live diff injection failed: {err:#}");
+                            let _ = event_tx.send(ControllerEvent::Notice {
+                                message: format!("Text injection failed: {err}"),
+                                is_error: true,
+                            });
+                        }
+                    } else if !text.is_empty() {
+                        // Coalesce consecutive plain-append chunks into one payload.
+                        let mut combined = text;
+                        while let Some((next_bs, _)) = pending_injections.front() {
+                            if *next_bs == 0 {
+                                if let Some((_, next_text)) = pending_injections.pop_front() {
+                                    combined.push_str(&next_text);
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Err(err) =
+                            injector.inject_text(&combined, config.injection_mode, &modifiers_held)
+                        {
+                            warn!("System-wide text injection failed: {err:#}");
+                            let _ = event_tx.send(ControllerEvent::Notice {
+                                message: format!("Text injection failed: {err}"),
+                                is_error: true,
+                            });
+                        }
                     }
                 }
             }
