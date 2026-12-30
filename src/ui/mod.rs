@@ -2,24 +2,24 @@ mod models_view;
 mod playground;
 mod settings_view;
 
-use crate::asr::{DictationConfig, DictationHandle};
 use crate::audio::{self, AudioDevice};
 use crate::config::{AppConfig, AppPaths};
-use crate::hotkey::HotkeyListener;
-use crate::injector::{self, TextInjector};
+use crate::controller::{BackgroundController, ControllerEvent};
+use crate::injector;
 use crate::models::{self, ModelManager};
+use crate::theme;
 use crate::types::{
-    DictationState, DictationTarget, DownloadEvent, HotkeyEvent, HotkeyMode, ModelInfo, ModelKind,
-    NavSection, ShortcutConfig, SystemDiagnostics, TranscriptEvent,
+    DictationState, DictationTarget, DownloadEvent, ModelInfo, ModelKind, NavSection,
+    SystemDiagnostics, ThemePreference, TranscriptEvent,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Painter, Pos2,
-    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, Visuals,
+    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, Visuals,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ============================================================================
@@ -584,6 +584,8 @@ pub struct VocalizeApp {
     pub(crate) paths: AppPaths,
     pub(crate) config: AppConfig,
     pub(crate) dark_mode: bool,
+    last_theme_check: Instant,
+    force_quit: bool,
     pub(crate) active_section: NavSection,
 
     // Models & Downloads
@@ -595,26 +597,18 @@ pub struct VocalizeApp {
     download_tx: Sender<DownloadEvent>,
     download_rx: Receiver<DownloadEvent>,
 
-    // Dictation & Transcript
+    // Dictation & Transcript (driven by independent BackgroundController thread)
+    controller: BackgroundController,
     pub(crate) dictation_state: DictationState,
     pub(crate) dictation_target: DictationTarget,
     pub(crate) active_target: DictationTarget,
-    dictation_handle: Option<DictationHandle>,
-    transcript_tx: Sender<TranscriptEvent>,
-    transcript_rx: Receiver<TranscriptEvent>,
     pub(crate) committed_transcript: String,
+    pub(crate) transcript_cursor_to_end: bool,
     pub(crate) interim_transcript: String,
     pub(crate) detected_language: Option<String>,
     pub(crate) audio_level: f32,
     pub(crate) level_history: VecDeque<f32>,
-
-    // Global Hotkey & System Injection
-    hotkey_shortcut: Arc<Mutex<ShortcutConfig>>,
-    hotkey_enabled: Arc<AtomicBool>,
-    hotkey_rx: Receiver<HotkeyEvent>,
-    _hotkey_listener: Option<HotkeyListener>,
     pub(crate) hotkey_warning: Option<String>,
-    text_injector: TextInjector,
 
     // Hardware & Diagnostics
     pub(crate) input_devices: Vec<AudioDevice>,
@@ -627,30 +621,27 @@ pub struct VocalizeApp {
 
 impl VocalizeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: AppPaths, config: AppConfig) -> Self {
-        let dark_mode = false;
+        let egui_dark_hint = cc
+            .egui_ctx
+            .system_theme()
+            .map(|t| t == egui::Theme::Dark);
+        let dark_mode = theme::resolve_dark_mode(config.theme, egui_dark_hint);
         apply_egui_visuals(&cc.egui_ctx, dark_mode);
 
         let model_manager = ModelManager::new(paths.models_dir.clone());
         let catalog = models::catalog();
 
         let (download_tx, download_rx) = crossbeam_channel::unbounded();
-        let (transcript_tx, transcript_rx) = crossbeam_channel::unbounded();
-        let (hotkey_tx, hotkey_rx) = crossbeam_channel::unbounded();
 
-        let hotkey_shortcut = Arc::new(Mutex::new(config.shortcut.clone()));
-        let hotkey_enabled = Arc::new(AtomicBool::new(config.global_shortcut_enabled));
-
-        let (_hotkey_listener, hotkey_warning) = match HotkeyListener::start(
-            Arc::clone(&hotkey_shortcut),
-            Arc::clone(&hotkey_enabled),
-            hotkey_tx,
-        ) {
-            Ok(listener) => (Some(listener), None),
-            Err(err) => {
-                tracing::warn!("global hotkey listener unavailable: {err:#}");
-                (None, Some(err.to_string()))
-            }
-        };
+        let controller = BackgroundController::start(
+            AppPaths {
+                config_dir: paths.config_dir.clone(),
+                data_dir: paths.data_dir.clone(),
+                models_dir: paths.models_dir.clone(),
+            },
+            config.clone(),
+        );
+        let hotkey_warning = controller.hotkey_warning.clone();
 
         let input_devices = audio::list_input_devices();
         let diagnostics = injector::gather_diagnostics(audio::detect_audio_backend());
@@ -662,6 +653,8 @@ impl VocalizeApp {
             paths,
             config,
             dark_mode,
+            last_theme_check: Instant::now(),
+            force_quit: false,
             active_section: NavSection::Playground,
             model_manager,
             catalog,
@@ -670,27 +663,49 @@ impl VocalizeApp {
             active_downloads: HashMap::new(),
             download_tx,
             download_rx,
+            controller,
             dictation_state: DictationState::Idle,
             dictation_target: DictationTarget::Playground,
             active_target: DictationTarget::Playground,
-            dictation_handle: None,
-            transcript_tx,
-            transcript_rx,
             committed_transcript: String::new(),
+            transcript_cursor_to_end: false,
             interim_transcript: String::new(),
             detected_language: None,
             audio_level: 0.0,
             level_history,
-            hotkey_shortcut,
-            hotkey_enabled,
-            hotkey_rx,
-            _hotkey_listener,
             hotkey_warning,
-            text_injector: TextInjector::new(),
             input_devices,
             diagnostics,
             status_banner: None,
             status_banner_at: None,
+        }
+    }
+
+    pub(crate) fn set_theme_preference(&mut self, ctx: &egui::Context, pref: ThemePreference) {
+        self.config.theme = pref;
+        let egui_dark_hint = ctx.system_theme().map(|t| t == egui::Theme::Dark);
+        let dark = theme::resolve_dark_mode(pref, egui_dark_hint);
+        if dark != self.dark_mode {
+            self.dark_mode = dark;
+            apply_egui_visuals(ctx, dark);
+        }
+        self.last_theme_check = Instant::now();
+        self.save_config();
+    }
+
+    fn refresh_auto_theme_if_needed(&mut self, ctx: &egui::Context) {
+        if self.config.theme != ThemePreference::Auto {
+            return;
+        }
+        if self.last_theme_check.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_theme_check = Instant::now();
+        let egui_dark_hint = ctx.system_theme().map(|t| t == egui::Theme::Dark);
+        let dark = theme::resolve_dark_mode(ThemePreference::Auto, egui_dark_hint);
+        if dark != self.dark_mode {
+            self.dark_mode = dark;
+            apply_egui_visuals(ctx, dark);
         }
     }
 
@@ -705,14 +720,11 @@ impl VocalizeApp {
             tracing::warn!("failed to save config: {err:#}");
             self.set_banner(format!("Failed to save config: {err}"), true);
         }
+        self.controller.update_config(self.config.clone());
     }
 
     pub(crate) fn sync_hotkey_config(&self) {
-        if let Ok(mut guard) = self.hotkey_shortcut.lock() {
-            *guard = self.config.shortcut.clone();
-        }
-        self.hotkey_enabled
-            .store(self.config.global_shortcut_enabled, Ordering::Relaxed);
+        self.controller.update_config(self.config.clone());
     }
 
     pub(crate) fn active_model_info(&self) -> Option<&ModelInfo> {
@@ -803,156 +815,65 @@ impl VocalizeApp {
         if self.dictation_state != DictationState::Idle {
             return;
         }
-        let Some(model_info) = self.active_model_info().cloned() else {
-            self.set_banner(
-                format!(
-                    "Active model '{}' not found in catalog.",
-                    self.config.active_model_id
-                ),
-                true,
-            );
-            return;
-        };
-
-        if !self.model_manager.is_installed(&model_info) {
-            self.set_banner(
-                format!(
-                    "Model '{}' is not downloaded yet. Download it from the Models tab.",
-                    model_info.id
-                ),
-                true,
-            );
-            return;
-        }
-        if !self.model_manager.is_vad_installed() {
-            self.set_banner(
-                "Silero VAD is required for dictation. Download it from the Models tab.",
-                true,
-            );
-            return;
-        }
-
-        let lid_path = if self.is_tinylid_installed() {
-            Some(self.model_manager.lid_path())
-        } else {
-            None
-        };
-
-        let cfg = DictationConfig {
-            asr_path: self.model_manager.model_path(&model_info),
-            vad_path: self.model_manager.vad_path(),
-            lid_path,
-            language: self.config.language.clone(),
-            auto_detect: self.config.auto_detect_language,
-            threads: self.config.threads,
-            beam_width: self.config.beam_width,
-            input_device: self.config.input_device.clone(),
-        };
-
         self.active_target = target;
         self.interim_transcript.clear();
         self.detected_language = None;
-
-        match DictationHandle::start(cfg, self.transcript_tx.clone()) {
-            Ok(handle) => {
-                self.dictation_handle = Some(handle);
-                self.dictation_state = DictationState::LoadingModel;
-            }
-            Err(err) => {
-                self.set_banner(format!("Failed to start dictation: {err:#}"), true);
-            }
-        }
+        self.controller.start_dictation(target);
     }
 
     pub(crate) fn stop_dictation(&mut self) {
-        if let Some(ref handle) = self.dictation_handle {
-            handle.stop();
-        }
+        self.controller.stop_dictation();
     }
 
     fn poll_events(&mut self) {
-        // 1. Global hotkey events
-        while let Ok(ev) = self.hotkey_rx.try_recv() {
-            if !self.config.global_shortcut_enabled {
-                continue;
-            }
-            match (self.config.hotkey_mode, ev) {
-                (HotkeyMode::Toggle, HotkeyEvent::Pressed) => {
-                    if self.dictation_state == DictationState::Idle {
-                        self.start_dictation(DictationTarget::SystemWide);
-                    } else {
-                        self.stop_dictation();
-                    }
-                }
-                (HotkeyMode::PushToTalk, HotkeyEvent::Pressed) => {
-                    if self.dictation_state == DictationState::Idle {
-                        self.start_dictation(DictationTarget::SystemWide);
-                    }
-                }
-                (HotkeyMode::PushToTalk, HotkeyEvent::Released) => {
-                    if self.dictation_state != DictationState::Idle {
-                        self.stop_dictation();
-                    }
-                }
-                (HotkeyMode::Toggle, HotkeyEvent::Released) => {}
-            }
-        }
-
-        // 2. ASR transcript & audio level events
-        while let Ok(ev) = self.transcript_rx.try_recv() {
+        // 1. Events from the always-on background dictation controller
+        while let Ok(ev) = self.controller.event_rx.try_recv() {
             match ev {
-                TranscriptEvent::Interim(text) => {
-                    self.interim_transcript = text;
+                ControllerEvent::TargetChanged(target) => {
+                    self.active_target = target;
                 }
-                TranscriptEvent::Commit(text) => {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        if !self.committed_transcript.is_empty()
-                            && !self.committed_transcript.ends_with(char::is_whitespace)
-                        {
-                            self.committed_transcript.push(' ');
+                ControllerEvent::HotkeyTriggered(_) => {}
+                ControllerEvent::Notice { message, is_error } => {
+                    self.set_banner(message, is_error);
+                }
+                ControllerEvent::Transcript(tev) => match tev {
+                    TranscriptEvent::Interim(text) => {
+                        self.interim_transcript = text;
+                    }
+                    TranscriptEvent::Commit(text) => {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            if !self.committed_transcript.is_empty()
+                                && !self.committed_transcript.ends_with(char::is_whitespace)
+                            {
+                                self.committed_transcript.push(' ');
+                            }
+                            self.committed_transcript.push_str(trimmed);
+                            self.transcript_cursor_to_end = true;
                         }
-                        self.committed_transcript.push_str(trimmed);
+                        self.interim_transcript.clear();
                     }
-                    self.interim_transcript.clear();
-
-                    if self.active_target == DictationTarget::SystemWide && !trimmed.is_empty() {
-                        let to_inject = if self.config.trailing_space {
-                            format!("{trimmed} ")
-                        } else {
-                            trimmed.to_string()
-                        };
-                        if let Err(err) = self
-                            .text_injector
-                            .inject_text(&to_inject, self.config.injection_mode)
-                        {
-                            tracing::warn!("text injection failed: {err:#}");
-                            self.set_banner(format!("Text injection failed: {err}"), true);
+                    TranscriptEvent::AudioLevel(level) => {
+                        let visual = (level * 3.2).clamp(0.0, 1.0);
+                        self.audio_level = self.audio_level * 0.45 + visual * 0.55;
+                        if self.level_history.len() >= 48 {
+                            self.level_history.pop_front();
+                        }
+                        self.level_history.push_back(self.audio_level);
+                    }
+                    TranscriptEvent::LanguageDetected(lang) => {
+                        self.detected_language = Some(lang);
+                    }
+                    TranscriptEvent::StateChanged(state) => {
+                        self.dictation_state = state;
+                        if state == DictationState::Idle {
+                            self.audio_level = 0.0;
                         }
                     }
-                }
-                TranscriptEvent::AudioLevel(level) => {
-                    // Boost quiet mic RMS gently for responsive visual feedback
-                    let visual = (level * 3.2).clamp(0.0, 1.0);
-                    self.audio_level = self.audio_level * 0.45 + visual * 0.55;
-                    if self.level_history.len() >= 48 {
-                        self.level_history.pop_front();
+                    TranscriptEvent::Error(msg) => {
+                        self.set_banner(msg, true);
                     }
-                    self.level_history.push_back(self.audio_level);
-                }
-                TranscriptEvent::LanguageDetected(lang) => {
-                    self.detected_language = Some(lang);
-                }
-                TranscriptEvent::StateChanged(state) => {
-                    self.dictation_state = state;
-                    if state == DictationState::Idle {
-                        self.dictation_handle = None;
-                        self.audio_level = 0.0;
-                    }
-                }
-                TranscriptEvent::Error(msg) => {
-                    self.set_banner(msg, true);
-                }
+                },
             }
         }
 
@@ -1142,20 +1063,48 @@ impl VocalizeApp {
                     ui.add_space(SPACE_XS);
                 }
 
-                // Bottom footer: status pill + theme switcher
+                // Bottom footer: status pill + theme switcher + Quit
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = SPACE_SM;
 
-                    // Theme toggle button
-                    let theme_label = if self.dark_mode {
-                        "Light Mode"
-                    } else {
-                        "Dark Mode"
-                    };
-                    let theme_icon = if self.dark_mode {
-                        IconKind::Sun
-                    } else {
-                        IconKind::Moon
+                    // Explicit Quit button (when run_in_background is enabled, X minimizes instead)
+                    if styled_action_button(
+                        ui,
+                        Some(IconKind::Close),
+                        "Quit Vocalize",
+                        t.card,
+                        t.danger_bg,
+                        t.muted_fg,
+                        Some(t.border),
+                        32.0,
+                    )
+                    .clicked()
+                    {
+                        self.force_quit = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+
+                    // Theme cycle button: Auto -> Dark -> Light -> Auto
+                    let (theme_label, theme_icon, next_pref) = match self.config.theme {
+                        ThemePreference::Auto => (
+                            if self.dark_mode {
+                                "Theme: Auto (Dark)"
+                            } else {
+                                "Theme: Auto (Light)"
+                            },
+                            if self.dark_mode {
+                                IconKind::Moon
+                            } else {
+                                IconKind::Sun
+                            },
+                            ThemePreference::Dark,
+                        ),
+                        ThemePreference::Dark => {
+                            ("Theme: Dark", IconKind::Moon, ThemePreference::Light)
+                        }
+                        ThemePreference::Light => {
+                            ("Theme: Light", IconKind::Sun, ThemePreference::Auto)
+                        }
                     };
                     if styled_action_button(
                         ui,
@@ -1165,12 +1114,11 @@ impl VocalizeApp {
                         t.muted_bg,
                         t.fg,
                         Some(t.border),
-                        34.0,
+                        32.0,
                     )
                     .clicked()
                     {
-                        self.dark_mode = !self.dark_mode;
-                        apply_egui_visuals(ctx, self.dark_mode);
+                        self.set_theme_preference(ctx, next_pref);
                     }
 
                     // Live engine status card
@@ -1225,15 +1173,23 @@ impl VocalizeApp {
 
 impl eframe::App for VocalizeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Intercept window close when run_in_background is enabled so global shortcuts stay alive
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.config.run_in_background
+            && !self.force_quit
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+
+        self.refresh_auto_theme_if_needed(ctx);
         self.poll_events();
 
-        // Keep polling at ~30 FPS whenever listening, downloading, or hotkey listener is active
-        // so global hotkeys work even when another app (e.g. Chrome) has focus.
-        if self.dictation_state != DictationState::Idle
-            || !self.active_downloads.is_empty()
-            || self._hotkey_listener.is_some()
-        {
+        // Keep UI responsive while listening or downloading (background hotkey runs in its own thread!)
+        if self.dictation_state != DictationState::Idle || !self.active_downloads.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
 
         let t = ThemeTokens::for_mode(self.dark_mode);

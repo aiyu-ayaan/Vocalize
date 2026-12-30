@@ -1,10 +1,10 @@
 use super::{
     IconKind, SPACE_MD, SPACE_SM, SPACE_XS, TYPE_BASE, TYPE_SM, TYPE_XS, ThemeTokens, VocalizeApp,
-    apply_egui_visuals, card_frame, draw_icon, pill_badge, section_header, styled_action_button,
+    card_frame, draw_icon, pill_badge, section_header, styled_action_button,
 };
 use crate::hotkey;
 use crate::models::ModelManager;
-use crate::types::{HotkeyMode, InjectionMode};
+use crate::types::{HotkeyMode, InjectionMode, ThemePreference};
 use egui::{
     Align, ComboBox, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Slider, Stroke, Ui,
 };
@@ -422,63 +422,69 @@ fn show_audio_engine_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
 }
 
 fn show_appearance_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
+    let mut bg_changed = false;
+
     card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(
-                    RichText::new("Appearance")
+                    RichText::new("Appearance & Background")
                         .size(TYPE_BASE)
                         .strong()
                         .color(t.fg),
                 );
                 ui.label(
-                    RichText::new("Switch between Swiss Light and High-Contrast Dark themes.")
-                        .size(TYPE_XS)
-                        .color(t.muted_fg),
+                    RichText::new(
+                        "Auto follows your system theme (GNOME, KDE, Wayland, X11, Windows).",
+                    )
+                    .size(TYPE_XS)
+                    .color(t.muted_fg),
                 );
             });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let dark_bg = if app.dark_mode { t.accent } else { t.card_alt };
-                let dark_fg = if app.dark_mode { t.on_accent } else { t.fg };
-                if styled_action_button(
-                    ui,
-                    Some(IconKind::Moon),
-                    "Dark",
-                    dark_bg,
-                    if app.dark_mode { t.accent_hover } else { t.muted_bg },
-                    dark_fg,
-                    if app.dark_mode { None } else { Some(t.border) },
-                    32.0,
-                )
-                .clicked()
-                {
-                    app.dark_mode = true;
-                    apply_egui_visuals(ui.ctx(), true);
-                }
-
-                let light_bg = if !app.dark_mode { t.accent } else { t.card_alt };
-                let light_fg = if !app.dark_mode { t.on_accent } else { t.fg };
-                if styled_action_button(
-                    ui,
-                    Some(IconKind::Sun),
-                    "Light",
-                    light_bg,
-                    if !app.dark_mode { t.accent_hover } else { t.muted_bg },
-                    light_fg,
-                    if !app.dark_mode { None } else { Some(t.border) },
-                    32.0,
-                )
-                .clicked()
-                {
-                    app.dark_mode = false;
-                    apply_egui_visuals(ui.ctx(), false);
+                for (pref, label, icon) in [
+                    (ThemePreference::Light, "Light", Some(IconKind::Sun)),
+                    (ThemePreference::Dark, "Dark", Some(IconKind::Moon)),
+                    (ThemePreference::Auto, "Auto", None),
+                ] {
+                    let active = app.config.theme == pref;
+                    let bg = if active { t.accent } else { t.card_alt };
+                    let hover = if active { t.accent_hover } else { t.muted_bg };
+                    let fg = if active { t.on_accent } else { t.fg };
+                    let border = if active { None } else { Some(t.border) };
+                    if styled_action_button(ui, icon, label, bg, hover, fg, border, 32.0).clicked()
+                    {
+                        app.set_theme_preference(ui.ctx(), pref);
+                    }
                 }
             });
         });
+
+        ui.add_space(SPACE_SM);
+        if ui
+            .checkbox(
+                &mut app.config.run_in_background,
+                "Keep running in background when closing the window (keeps global shortcut active)",
+            )
+            .changed()
+        {
+            bg_changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "Tip: Run `./run.sh --background` to start Vocalize headless with no window.",
+            )
+            .size(TYPE_XS)
+            .color(t.muted_fg),
+        );
     });
+
+    if bg_changed {
+        app.save_config();
+    }
 }
 
 fn show_diagnostics_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {

@@ -17,10 +17,11 @@ for arg in "$@"; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: ./run.sh [release|debug|--release|--debug|-r|-d] [-- <app args>]
+Usage: ./run.sh [release|debug|--release|--debug|-r|-d] [--background] [-- <app args>]
 
   release (default)  Build/run optimized release binary (fast TinyASR inference)
   debug              Build/run debug binary with RUST_LOG=vocalize=debug,info
+  --background       Run headless background daemon (global Ctrl+Alt+Space only)
 EOF
       exit 0
       ;;

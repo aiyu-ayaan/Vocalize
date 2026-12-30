@@ -509,19 +509,33 @@ fn show_transcript_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
         };
         let editor_height = (ui.available_height() - interim_reserved).max(160.0);
 
+        let editor_id = egui::Id::new("playground_transcript_editor");
+
         ScrollArea::vertical()
             .id_salt("playground_transcript_scroll")
             .max_height(editor_height)
+            .stick_to_bottom(true)
             .show(ui, |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), editor_height),
-                    TextEdit::multiline(&mut app.committed_transcript)
-                        .font(FontId::proportional(TYPE_BASE))
-                        .hint_text(
-                            "Click Start Dictation or press your global shortcut to begin speaking...",
-                        )
-                        .frame(true),
-                );
+                let output = TextEdit::multiline(&mut app.committed_transcript)
+                    .id(editor_id)
+                    .font(FontId::proportional(TYPE_BASE))
+                    .hint_text(
+                        "Click Start Dictation or press your global shortcut to begin speaking...",
+                    )
+                    .frame(true)
+                    .desired_width(ui.available_width())
+                    .min_size(Vec2::new(ui.available_width(), editor_height))
+                    .show(ui);
+
+                if app.transcript_cursor_to_end {
+                    let end = egui::text::CCursor::new(app.committed_transcript.chars().count());
+                    let mut state = output.state;
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), editor_id);
+                    app.transcript_cursor_to_end = false;
+                }
             });
 
         // Distinct live streaming interim strip
