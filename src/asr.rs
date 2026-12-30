@@ -1,4 +1,4 @@
-use crate::audio::{AudioCapture, SAMPLE_RATE};
+use crate::audio::{AudioCapture, SAMPLE_RATE, compute_rms};
 use crate::types::{DictationState, ModelEngine, TranscriptEvent};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -28,6 +28,8 @@ pub struct DictationConfig {
     pub threads: usize,
     pub beam_width: usize,
     pub input_device: Option<String>,
+    /// When true, ONNX engines run pause-chunked live streaming (`Interim` + phrase `Commit`).
+    pub live_streaming: bool,
 }
 
 /// Handle to a running background dictation worker.
@@ -395,12 +397,81 @@ fn run_onnx_worker(
 
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Listening));
 
+    let lang = if cfg.auto_detect
+        || cfg.language.trim().is_empty()
+        || cfg.language.trim().eq_ignore_ascii_case("auto")
+    {
+        None
+    } else {
+        Some(cfg.language.clone())
+    };
+    let opts = TranscribeOptions {
+        language: lang,
+        ..Default::default()
+    };
+
+    const SPEECH_RMS_THRESHOLD: f32 = 0.015;
+    const INTERIM_MIN_SAMPLES: usize = (SAMPLE_RATE as usize) * 8 / 10; // 0.8 s
+    const INTERIM_STEP_SAMPLES: usize = SAMPLE_RATE as usize; // re-decode every ~1.0 s of new audio
+    const PAUSE_COMMIT_MS: u32 = 640; // commit phrase after ~640 ms silence
+    const MAX_CHUNK_SAMPLES: usize = (SAMPLE_RATE as usize) * 10; // cap chunk at 10 s for O(1) CPU
+    const FRAME_MS: u32 = 40;
+
     let mut recorded: Vec<f32> = Vec::with_capacity(SAMPLE_RATE as usize * 10);
+    let mut spoke_in_chunk = false;
+    let mut silence_ms: u32 = 0;
+    let mut samples_since_interim: usize = 0;
 
     while !stop_flag.load(Ordering::Acquire) {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(frame) => recorded.extend_from_slice(&frame),
+            Ok(frame) => {
+                // Drain any additional frames already buffered so audio stays caught up after inference.
+                let mut batch = vec![frame];
+                while let Ok(more) = sample_rx.try_recv() {
+                    batch.push(more);
+                }
+
+                for f in batch {
+                    let rms = compute_rms(&f);
+                    if rms >= SPEECH_RMS_THRESHOLD {
+                        spoke_in_chunk = true;
+                        silence_ms = 0;
+                    } else if spoke_in_chunk {
+                        silence_ms = silence_ms.saturating_add(FRAME_MS);
+                    }
+                    samples_since_interim += f.len();
+                    recorded.extend_from_slice(&f);
+                }
+
+                if cfg.live_streaming && spoke_in_chunk {
+                    let should_commit_phrase =
+                        silence_ms >= PAUSE_COMMIT_MS || recorded.len() >= MAX_CHUNK_SAMPLES;
+                    if should_commit_phrase {
+                        if let Ok(result) = model.transcribe(&recorded, &opts) {
+                            let trimmed = result.text.trim();
+                            if !trimmed.is_empty() {
+                                let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+                            }
+                        }
+                        let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
+                        recorded.clear();
+                        spoke_in_chunk = false;
+                        silence_ms = 0;
+                        samples_since_interim = 0;
+                    } else if recorded.len() >= INTERIM_MIN_SAMPLES
+                        && samples_since_interim >= INTERIM_STEP_SAMPLES
+                    {
+                        samples_since_interim = 0;
+                        if let Ok(result) = model.transcribe(&recorded, &opts) {
+                            let trimmed = result.text.trim();
+                            if !trimmed.is_empty() {
+                                let _ = event_tx.send(TranscriptEvent::Interim(trimmed.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -411,7 +482,12 @@ fn run_onnx_worker(
     while std::time::Instant::now() < tail_deadline {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(frame) => recorded.extend_from_slice(&frame),
+            Ok(frame) => {
+                if compute_rms(&frame) >= SPEECH_RMS_THRESHOLD {
+                    spoke_in_chunk = true;
+                }
+                recorded.extend_from_slice(&frame);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -422,22 +498,16 @@ fn run_onnx_worker(
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Finalizing));
 
     while let Ok(frame) = sample_rx.try_recv() {
+        if compute_rms(&frame) >= SPEECH_RMS_THRESHOLD {
+            spoke_in_chunk = true;
+        }
         recorded.extend_from_slice(&frame);
     }
 
-    let transcribe_res = if !recorded.is_empty() {
-        let lang = if cfg.auto_detect
-            || cfg.language.trim().is_empty()
-            || cfg.language.trim().eq_ignore_ascii_case("auto")
-        {
-            None
-        } else {
-            Some(cfg.language.clone())
-        };
-        let opts = TranscribeOptions {
-            language: lang,
-            ..Default::default()
-        };
+    let has_final_audio =
+        !recorded.is_empty() && (!cfg.live_streaming || (spoke_in_chunk && recorded.len() >= 1600));
+
+    let transcribe_res = if has_final_audio {
         let dur_secs = recorded.len() as f32 / SAMPLE_RATE as f32;
         tracing::info!(
             engine = ?cfg.engine,
@@ -529,6 +599,7 @@ mod tests {
             threads: 1,
             beam_width: 4,
             input_device: None,
+            live_streaming: false,
         };
 
         let handle = DictationHandle::start(cfg, tx).unwrap();

@@ -119,6 +119,12 @@ impl ModelEngine {
             Self::SenseVoice => "SenseVoice ONNX",
         }
     }
+
+    /// Returns true if the engine natively streams token-by-token (`TinyAsr`),
+    /// or false if it is a batch engine that uses pause-chunked streaming for Live Typing.
+    pub fn supports_native_streaming(&self) -> bool {
+        matches!(self, Self::TinyAsr)
+    }
 }
 
 /// Metadata for a single downloadable model pack in the catalog.

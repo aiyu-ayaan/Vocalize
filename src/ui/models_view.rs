@@ -270,6 +270,23 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
                                         (t.success_bg, t.success)
                                     };
                                     pill_badge(ui, info.engine.display_badge(), eng_bg, eng_fg, None);
+                                    if info.engine.supports_native_streaming() {
+                                        pill_badge(
+                                            ui,
+                                            "Native Streaming",
+                                            t.success_bg,
+                                            t.success,
+                                            None,
+                                        );
+                                    } else {
+                                        pill_badge(
+                                            ui,
+                                            "Chunked Streaming",
+                                            t.muted_bg,
+                                            t.muted_fg,
+                                            Some(t.border),
+                                        );
+                                    }
                                 }
                                 if info.languages.is_empty() {
                                     let role = match info.kind {

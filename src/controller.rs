@@ -235,6 +235,10 @@ fn supervisor_loop(
             None
         };
 
+        let ptt_mod = config.hotkey_mode == HotkeyMode::PushToTalk
+            && (config.shortcut.ctrl || config.shortcut.alt || config.shortcut.super_key);
+        let live_streaming = config.live_typing && target == DictationTarget::SystemWide && !ptt_mod;
+
         let cfg = DictationConfig {
             engine: model_info.engine,
             asr_path: model_manager.model_path(&model_info),
@@ -245,6 +249,7 @@ fn supervisor_loop(
             threads: config.threads,
             beam_width: config.beam_width,
             input_device: config.input_device.clone(),
+            live_streaming,
         };
 
         *active_target = target;
@@ -317,7 +322,7 @@ fn supervisor_loop(
                             && (config.shortcut.ctrl
                                 || config.shortcut.alt
                                 || config.shortcut.super_key);
-                        if config.live_typing && !ptt_mod && active_engine == ModelEngine::TinyAsr {
+                        if config.live_typing && !ptt_mod {
                             let dark = theme::resolve_dark_mode(config.theme, None);
                             hud.set_state(DictationState::Idle, dark);
                         }
@@ -388,8 +393,8 @@ fn supervisor_loop(
             }
             recv(transcript_rx) -> msg => {
                 if let Ok(ev) = msg {
+                    let _ = active_engine;
                     let live_typing_active = config.live_typing
-                        && active_engine == ModelEngine::TinyAsr
                         && !(config.hotkey_mode == HotkeyMode::PushToTalk
                             && (config.shortcut.ctrl
                                 || config.shortcut.alt
