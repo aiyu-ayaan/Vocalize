@@ -18,6 +18,10 @@
 
 A local, on-device voice typing desktop application written in Rust, powered by [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) (`tinyasr` quantized INT4 Zipformer + Silero VAD + optional TinyLID). Zero cloud dependency, zero API keys, and system-wide dictation directly into browsers, editors, and terminals.
 
+<p align="center">
+  <img src="assets/vocalize-launch.gif" alt="Vocalize launch film: offline voice typing across any app" width="288" />
+</p>
+
 - **100% On-Device Multi-Engine Speech-to-Text**:
   - **TinyASR** (Apache-2.0): Quantized INT4 Zipformer (~28–38 MiB per pack) across **75 languages** (38 downloadable packs) with live streaming + optional **TinyLID**
   - **NVIDIA Parakeet V3 INT8** (CC-BY-4.0, via `transcribe-rs` ONNX): ~671 MiB, 25 European languages with automatic language detection
