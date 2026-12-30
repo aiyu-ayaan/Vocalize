@@ -469,7 +469,7 @@ impl VocalizeApp {
                 let center = ui.max_rect().center();
                 let left = center.x - (name.size().x + 24.0) * 0.5;
                 let at = egui::pos2(left + 9.0, center.y);
-                kit::paint_icon(ui.painter(), at, 18.0, Icon::Waveform, p.accent);
+                kit::paint_brand_mark(ui.painter(), at, 17.0, p);
                 let at = egui::pos2(left + 24.0, center.y - name.size().y * 0.5);
                 ui.painter().galley(at, name, p.ink);
 

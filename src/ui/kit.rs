@@ -99,7 +99,6 @@ pub(crate) enum Icon {
     Copy = 0xe1ca,
     Close = 0xe4f6,
     Search = 0xe30c,
-    Waveform = 0xe802,
     Power = 0xe3da,
     Desktop = 0xe560,
     Sun = 0xe472,
@@ -119,6 +118,38 @@ pub(crate) fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon,
 pub(crate) fn icon(ui: &mut Ui, size: f32, icon: Icon, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_icon(ui.painter(), rect.center(), size, icon, color);
+}
+
+/// Paints Vocalize's 15-degree Kinetic Wave brand mark centred at `center` within `size`.
+pub(crate) fn paint_brand_mark(painter: &Painter, center: Pos2, size: f32, p: &Palette) {
+    let scale = size / 256.0;
+    let angle = 15.0_f32.to_radians();
+    let (sin_a, cos_a) = angle.sin_cos();
+
+    // Matches assets/icons/vocalize-symbol.svg (cx, cy, length, radius, highlight)
+    let bars: [(f32, f32, f32, f32, bool); 4] = [
+        (48.0, 140.0, 62.0, 18.0, false),
+        (101.0, 124.0, 162.0, 19.0, true),
+        (155.0, 134.0, 114.0, 18.5, true),
+        (208.0, 122.0, 48.0, 18.0, false),
+    ];
+
+    for (cx, cy, len, radius, bright) in bars {
+        let mid = Pos2::new(
+            center.x + (cx - 128.0) * scale,
+            center.y + (cy - 128.0) * scale,
+        );
+        let half = len * 0.5 * scale;
+        let dx = sin_a * half;
+        let dy = -cos_a * half;
+        let a = Pos2::new(mid.x - dx, mid.y - dy);
+        let b = Pos2::new(mid.x + dx, mid.y + dy);
+        let r = (radius * scale).max(1.0);
+        let color = if bright { p.accent } else { p.accent_fill };
+        painter.line_segment([a, b], Stroke::new(r * 2.0, color));
+        painter.circle_filled(a, r, color);
+        painter.circle_filled(b, r, color);
+    }
 }
 
 pub(crate) fn bold(size: f32) -> FontId {

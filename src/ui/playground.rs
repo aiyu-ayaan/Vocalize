@@ -285,7 +285,7 @@ fn show_transcript(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette, missing: boo
     let badge = center - Vec2::new(0.0, 58.0);
     let painter = ui.painter();
     painter.circle_filled(badge, 34.0, p.card);
-    kit::paint_icon(painter, badge, 34.0, Icon::Waveform, p.accent);
+    kit::paint_brand_mark(painter, badge, 34.0, p);
     painter.text(center, Align2::CENTER_CENTER, title, kit::bold(kit::HEADING), p.ink);
     painter.text(
         center + Vec2::new(0.0, 26.0),

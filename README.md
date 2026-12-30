@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/vocalize-horizontal-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/icons/vocalize-horizontal.svg" />
+    <img src="assets/icons/vocalize-horizontal.svg" alt="Vocalize" width="320" />
+  </picture>
+</p>
+
 # Vocalize
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -107,6 +115,17 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 Log out and back in for the `input` group change to take effect. You can verify all permissions in **Settings -> System Diagnostics**.
+
+### Quick Install (Linux x86_64 AppImage)
+
+Installs the AppImage, application menu entry, icon, and `vocalize` CLI into `~/.local` (no root required):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/aiyu-ayaan/Vocalize/master/scripts/install-linux.sh | sh
+# Pre-release channels or uninstall:
+# ... | sh -s -- --channel alpha
+# ... | sh -s -- --uninstall
+```
 
 ### Build & Run
 

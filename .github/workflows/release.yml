@@ -216,22 +216,52 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
-            libxi-dev libxcursor-dev libgl1-mesa-dev libfontconfig1-dev
+            libxi-dev libxcursor-dev libgl1-mesa-dev libfontconfig1-dev file
       - name: Run tests
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
-      - name: Package tarball
+      - name: Package AppImage and tarball
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          mkdir -p dist AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps AppDir/usr/share/icons/hicolor/scalable/apps
+          cp target/release/vocalize AppDir/usr/bin/vocalize
+          cp assets/icons/vocalize-logo.png AppDir/usr/share/icons/hicolor/512x512/apps/vocalize.png
+          cp assets/icons/vocalize.svg AppDir/usr/share/icons/hicolor/scalable/apps/vocalize.svg
+          cp AppDir/usr/share/icons/hicolor/512x512/apps/vocalize.png AppDir/vocalize.png
+          cat > AppDir/vocalize.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Vocalize
+          Comment=Local on-device voice typing
+          Exec=vocalize %U
+          Icon=vocalize
+          Terminal=false
+          Categories=Utility;AudioVideo;
+          StartupWMClass=vocalize
+          EOF
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/vocalize" "$@"
+          EOF
+          chmod +x AppDir/AppRun AppDir/usr/bin/vocalize
+
+          curl -fsSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "dist/Vocalize-${VERSION}.AppImage"
+
           mkdir -p "dist/vocalize-v${VERSION}-linux-x86_64"
           cp target/release/vocalize LICENSE README.md run.sh install-autostart.sh "dist/vocalize-v${VERSION}-linux-x86_64/"
           tar -C dist -czf "dist/vocalize-v${VERSION}-linux-x86_64.tar.gz" "vocalize-v${VERSION}-linux-x86_64"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: dist/*.tar.gz
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
           if-no-files-found: error
           retention-days: 1
 

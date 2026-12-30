@@ -49,12 +49,21 @@ fn main() -> eframe::Result<()> {
         config.theme
     );
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Vocalize")
+        .with_app_id("vocalize")
+        .with_decorations(false) // the app draws its own title bar
+        .with_inner_size([1040.0, 720.0])
+        .with_min_inner_size([800.0, 560.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+        "../assets/icons/vocalize-icon-128.png"
+    )) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Vocalize")
-            .with_decorations(false) // the app draws its own title bar
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([800.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 

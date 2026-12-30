@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">Vocalize</title>
+  <defs>
+    <linearGradient id="voc-bg" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#24262C"/>
+      <stop offset="1" stop-color="#1A1C21"/>
+    </linearGradient>
+    <linearGradient id="voc-rim" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F2F3F5" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#40444E" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#1A1C21" stop-opacity="0.9"/>
+    </linearGradient>
+    <radialGradient id="voc-glow" cx="122" cy="126" r="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#246BDB" stop-opacity="0.30"/>
+      <stop offset="0.58" stop-color="#8CBAFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#1A1C21" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="voc-bar1" x1="60" y1="170" x2="76" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2F4F86"/>
+      <stop offset="1" stop-color="#6098F0"/>
+    </linearGradient>
+    <linearGradient id="voc-bar2" x1="90" y1="196" x2="126" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#246BDB"/>
+      <stop offset="0.55" stop-color="#8CBAFF"/>
+      <stop offset="1" stop-color="#F2F3F5"/>
+    </linearGradient>
+    <linearGradient id="voc-bar3" x1="134" y1="184" x2="162" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#246BDB"/>
+      <stop offset="0.65" stop-color="#8CBAFF"/>
+      <stop offset="1" stop-color="#D6E6FF"/>
+    </linearGradient>
+    <linearGradient id="voc-bar4" x1="180" y1="150" x2="196" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2F4F86"/>
+      <stop offset="1" stop-color="#8CBAFF"/>
+    </linearGradient>
+  </defs>
+  <g id="app-icon">
+    <path d="M76.0 12.0 H180.0 C218.0 12.0 244.0 38.0 244.0 76.0 V180.0 C244.0 218.0 218.0 244.0 180.0 244.0 H76.0 C38.0 244.0 12.0 218.0 12.0 180.0 V76.0 C12.0 38.0 38.0 12.0 76.0 12.0 Z" fill="url(#voc-bg)"/>
+    <path d="M76.0 12.0 H180.0 C218.0 12.0 244.0 38.0 244.0 76.0 V180.0 C244.0 218.0 218.0 244.0 180.0 244.0 H76.0 C38.0 244.0 12.0 218.0 12.0 180.0 V76.0 C12.0 38.0 38.0 12.0 76.0 12.0 Z" fill="url(#voc-glow)"/>
+    <path d="M75.7 13.0 H180.3 C217.5 13.0 243.0 38.5 243.0 75.7 V180.3 C243.0 217.5 217.5 243.0 180.3 243.0 H75.7 C38.5 243.0 13.0 217.5 13.0 180.3 V75.7 C13.0 38.5 38.5 13.0 75.7 13.0 Z" fill="none" stroke="url(#voc-rim)" stroke-width="2"/>
+    <g id="symbol">
+      <path d="M75.09 161.71 L86.99 117.28 A13.5 13.5 0 0 0 60.91 110.29 L49.01 154.72 A13.5 13.5 0 0 0 75.09 161.71 Z" fill="url(#voc-bar1)"/>
+      <path d="M106.48 185.71 L137.54 69.80 A14.5 14.5 0 0 0 109.52 62.29 L78.46 178.20 A14.5 14.5 0 0 0 106.48 185.71 Z" fill="url(#voc-bar2)"/>
+      <path d="M150.65 176.19 L172.39 95.05 A14 14 0 0 0 145.35 87.81 L123.61 168.95 A14 14 0 0 0 150.65 176.19 Z" fill="url(#voc-bar3)"/>
+      <path d="M196.38 142.88 L205.70 108.11 A13.5 13.5 0 0 0 179.62 101.12 L170.30 135.89 A13.5 13.5 0 0 0 196.38 142.88 Z" fill="url(#voc-bar4)"/>
+    </g>
+  </g>
+</svg>
