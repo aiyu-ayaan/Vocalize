@@ -1,3 +1,4 @@
+mod kit;
 mod models_view;
 mod playground;
 mod settings_view;
