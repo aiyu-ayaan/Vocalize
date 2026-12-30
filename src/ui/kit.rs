@@ -100,9 +100,12 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
             include_bytes!("../../assets/fonts/AlegreyaSans-Bold.ttf").as_slice(),
         ),
     ] {
-        fonts
-            .font_data
-            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+        let mut data = FontData::from_static(bytes);
+        if name.starts_with("alegreya") {
+            // Its deep descender space makes centred labels sit too high.
+            data.tweak.y_offset_factor = 0.09;
+        }
+        fonts.font_data.insert(name.to_owned(), Arc::new(data));
     }
 
     // Gentium also backs the sans faces: it covers scripts Alegreya lacks.
@@ -128,6 +131,8 @@ pub(crate) fn apply_visuals(ctx: &egui::Context, dark: bool) {
     v.window_stroke = Stroke::new(1.0_f32, p.rule);
     v.window_corner_radius = RADIUS;
     v.menu_corner_radius = RADIUS;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.window_shadow = egui::Shadow::NONE;
     v.extreme_bg_color = p.sheet;
     v.faint_bg_color = p.shade;
     v.selection.bg_fill = p.pen_wash;
@@ -413,6 +418,21 @@ pub(crate) fn rule(ui: &mut Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
         .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, p.rule));
+}
+
+/// Download progress as a filling line with its percentage.
+pub(crate) fn progress(ui: &mut Ui, p: &Palette, fraction: f32, unpacking: bool, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    let round = CornerRadius::same(3);
+    ui.painter().rect_filled(rect, round, p.rule);
+    let mut done = rect;
+    done.set_width(rect.width() * if unpacking { 1.0 } else { fraction });
+    ui.painter().rect_filled(done, round, p.ink);
+    ui.label(if unpacking {
+        soft("Unpacking", p)
+    } else {
+        soft(format!("{:.0}%", fraction * 100.0), p)
+    });
 }
 
 #[cfg(test)]

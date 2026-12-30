@@ -18,6 +18,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Painter, Pos2,
     Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, Visuals,
 };
+use kit::Palette;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -123,55 +124,6 @@ impl ThemeTokens {
             Self::light()
         }
     }
-}
-
-pub(crate) fn apply_egui_visuals(ctx: &egui::Context, dark: bool) {
-    let t = ThemeTokens::for_mode(dark);
-    let mut visuals = if dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
-
-    visuals.panel_fill = t.bg;
-    visuals.window_fill = t.card;
-    visuals.extreme_bg_color = t.card_alt;
-    visuals.faint_bg_color = t.muted_bg;
-    visuals.selection.bg_fill = t.accent;
-    visuals.selection.stroke = Stroke::new(1.5_f32, t.on_accent);
-
-    visuals.widgets.noninteractive.bg_fill = t.card;
-    visuals.widgets.noninteractive.weak_bg_fill = t.muted_bg;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, t.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, t.fg);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.inactive.bg_fill = t.card_alt;
-    visuals.widgets.inactive.weak_bg_fill = t.muted_bg;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, t.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.2_f32, t.fg);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.hovered.bg_fill = t.muted_bg;
-    visuals.widgets.hovered.weak_bg_fill = t.muted_bg;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, t.accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, t.fg);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.active.bg_fill = t.accent;
-    visuals.widgets.active.weak_bg_fill = t.accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, t.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, t.on_accent);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
-
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
-    style.spacing.button_padding = Vec2::new(14.0, 8.0);
-    style.spacing.interact_size = Vec2::new(36.0, 32.0);
-    style.interaction.selectable_labels = true;
-    ctx.set_style(style);
 }
 
 // ============================================================================
@@ -602,6 +554,17 @@ pub(crate) struct DownloadProgress {
     pub cancel: Arc<AtomicBool>,
 }
 
+impl DownloadProgress {
+    /// Downloaded share from 0 to 1; 0 while the size is unknown.
+    pub fn fraction(&self) -> f32 {
+        self.total_bytes
+            .filter(|&total| total > 0)
+            .map_or(0.0, |total| {
+                (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ShortcutCaptureState {
     pub captured: Option<crate::types::ShortcutConfig>,
@@ -658,7 +621,8 @@ impl VocalizeApp {
             .system_theme()
             .map(|t| t == egui::Theme::Dark);
         let dark_mode = theme::resolve_dark_mode(config.theme, egui_dark_hint);
-        apply_egui_visuals(&cc.egui_ctx, dark_mode);
+        kit::install_fonts(&cc.egui_ctx);
+        kit::apply_visuals(&cc.egui_ctx, dark_mode);
 
         let model_manager = ModelManager::new(paths.models_dir.clone());
         let catalog = models::catalog();
@@ -721,7 +685,7 @@ impl VocalizeApp {
         let dark = theme::resolve_dark_mode(pref, egui_dark_hint);
         if dark != self.dark_mode {
             self.dark_mode = dark;
-            apply_egui_visuals(ctx, dark);
+            kit::apply_visuals(ctx, dark);
         }
         self.last_theme_check = Instant::now();
         self.save_config();
@@ -739,7 +703,7 @@ impl VocalizeApp {
         let dark = theme::resolve_dark_mode(ThemePreference::Auto, egui_dark_hint);
         if dark != self.dark_mode {
             self.dark_mode = dark;
-            apply_egui_visuals(ctx, dark);
+            kit::apply_visuals(ctx, dark);
         }
     }
 
@@ -995,244 +959,219 @@ impl VocalizeApp {
         }
     }
 
-    fn show_sidebar(&mut self, ctx: &egui::Context, t: &ThemeTokens) {
-        egui::SidePanel::left("vocalize_sidebar")
-            .resizable(false)
-            .exact_width(224.0)
-            .frame(
-                Frame::new()
-                    .fill(t.sidebar_bg)
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .inner_margin(Margin::symmetric(14, 18)),
-            )
+    /// The window has no system title bar, so this one bar carries the name, the
+    /// navigation, the recording state and the window controls.
+    fn show_title_bar(&mut self, ctx: &egui::Context, p: &Palette) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        egui::TopBottomPanel::top("title_bar")
+            .exact_height(44.0)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.desk))
             .show(ctx, |ui| {
-                // Brand mark
-                ui.horizontal(|ui| {
-                    let (mark_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        mark_rect,
-                        CornerRadius::same(8),
-                        t.primary,
-                    );
-                    paint_icon(
-                        ui.painter(),
-                        mark_rect.shrink(6.0),
-                        IconKind::Waveform,
-                        t.on_primary,
-                    );
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("Vocalize").size(TYPE_LG).strong().color(t.fg));
-                        ui.label(
-                            RichText::new("On-device TinyASR")
-                                .size(TYPE_XS)
-                                .color(t.muted_fg),
-                        );
-                    });
-                });
-
-                ui.add_space(SPACE_LG);
-
-                // Navigation buttons
-                let nav_items = [
-                    (NavSection::Playground, IconKind::Mic, "Playground"),
-                    (NavSection::Models, IconKind::Models, "Models"),
-                    (NavSection::Settings, IconKind::Settings, "Settings"),
-                ];
-
-                for (section, icon, label) in nav_items {
-                    let active = self.active_section == section;
-                    let width = ui.available_width();
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
-                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-
-                    let bg = if active {
-                        if self.dark_mode {
-                            Color32::from_rgb(0x1E, 0x29, 0x3B)
-                        } else {
-                            Color32::WHITE
-                        }
-                    } else if resp.hovered() {
-                        t.muted_bg
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-
-                    let stroke = if active {
-                        Stroke::new(1.0_f32, t.border)
-                    } else {
-                        Stroke::NONE
-                    };
-
-                    ui.painter().rect(
-                        rect,
-                        CornerRadius::same(8),
-                        bg,
-                        stroke,
-                        StrokeKind::Inside,
-                    );
-
-                    // Left Swiss active accent bar
-                    if active {
-                        let bar = Rect::from_min_max(
-                            Pos2::new(rect.left() + 2.0, rect.top() + 8.0),
-                            Pos2::new(rect.left() + 5.0, rect.bottom() - 8.0),
-                        );
-                        ui.painter()
-                            .rect_filled(bar, CornerRadius::same(2), t.accent);
-                    }
-
-                    let content_color = if active { t.fg } else { t.muted_fg };
-                    let icon_color = if active { t.accent } else { t.muted_fg };
-
-                    let icon_rect = Rect::from_center_size(
-                        Pos2::new(rect.left() + 24.0, rect.center().y),
-                        Vec2::splat(16.0),
-                    );
-                    paint_icon(ui.painter(), icon_rect, icon, icon_color);
-
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 44.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(TYPE_SM),
-                        content_color,
-                    );
-
-                    // Active download badge on Models item
-                    if section == NavSection::Models && !self.active_downloads.is_empty() {
-                        let badge_rect = Rect::from_center_size(
-                            Pos2::new(rect.right() - 18.0, rect.center().y),
-                            Vec2::new(20.0, 18.0),
-                        );
-                        ui.painter().rect_filled(
-                            badge_rect,
-                            CornerRadius::same(9),
-                            t.accent,
-                        );
-                        ui.painter().text(
-                            badge_rect.center(),
-                            Align2::CENTER_CENTER,
-                            self.active_downloads.len().to_string(),
-                            FontId::proportional(11.0),
-                            t.on_accent,
-                        );
-                    }
-
-                    if resp.clicked() {
-                        self.active_section = section;
-                    }
-                    ui.add_space(SPACE_XS);
+                // Registered first so that tabs and buttons on top of it win the pointer.
+                let bar = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("drag"),
+                    Sense::click_and_drag(),
+                );
+                if bar.double_clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                } else if bar.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
 
-                // Bottom footer: status pill + theme switcher + Quit
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing.y = SPACE_SM;
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.add_space(18.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Vocalize").font(kit::serif(22.0)).color(p.ink),
+                        )
+                        .selectable(false),
+                    );
+                    ui.add_space(20.0);
 
-                    // Explicit Quit button (when run_in_background is enabled, X minimizes instead)
-                    if styled_action_button(
-                        ui,
-                        Some(IconKind::Close),
-                        "Quit Vocalize",
-                        t.card,
-                        t.danger_bg,
-                        t.muted_fg,
-                        Some(t.border),
-                        32.0,
-                    )
-                    .clicked()
-                    {
-                        self.force_quit = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-
-                    // Theme cycle button: Auto -> Dark -> Light -> Auto
-                    let (theme_label, theme_icon, next_pref) = match self.config.theme {
-                        ThemePreference::Auto => (
-                            if self.dark_mode {
-                                "Theme: Auto (Dark)"
-                            } else {
-                                "Theme: Auto (Light)"
-                            },
-                            if self.dark_mode {
-                                IconKind::Moon
-                            } else {
-                                IconKind::Sun
-                            },
-                            ThemePreference::Dark,
-                        ),
-                        ThemePreference::Dark => {
-                            ("Theme: Dark", IconKind::Moon, ThemePreference::Light)
-                        }
-                        ThemePreference::Light => {
-                            ("Theme: Light", IconKind::Sun, ThemePreference::Auto)
-                        }
+                    let models_label = match self.active_downloads.len() {
+                        0 => "Models".to_owned(),
+                        n => format!("Models ({n} downloading)"),
                     };
-                    if styled_action_button(
-                        ui,
-                        Some(theme_icon),
-                        theme_label,
-                        t.card,
-                        t.muted_bg,
-                        t.fg,
-                        Some(t.border),
-                        32.0,
-                    )
-                    .clicked()
-                    {
-                        self.set_theme_preference(ctx, next_pref);
+                    for (section, label) in [
+                        (NavSection::Playground, "Dictate"),
+                        (NavSection::Models, models_label.as_str()),
+                        (NavSection::Settings, "Settings"),
+                    ] {
+                        if kit::tab(ui, p, label, self.active_section == section).clicked() {
+                            self.active_section = section;
+                        }
                     }
 
-                    // Live engine status card
-                    Frame::new()
-                        .fill(t.card)
-                        .stroke(Stroke::new(1.0_f32, t.border))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let (status_label, dot_color) = match self.dictation_state {
-                                DictationState::Idle => ("Ready", t.success),
-                                DictationState::LoadingModel => ("Loading model...", t.warning),
-                                DictationState::Listening => ("Listening", t.primary),
-                                DictationState::Finalizing => ("Finalizing...", t.accent),
-                            };
-
-                            ui.horizontal(|ui| {
-                                let (dot_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                                if self.dictation_state == DictationState::Listening {
-                                    let pulse =
-                                        ((ctx.input(|i| i.time) * 4.0).sin() as f32 * 0.5 + 0.5)
-                                            .clamp(0.0, 1.0);
-                                    ui.painter().circle_filled(
-                                        dot_rect.center(),
-                                        3.5 + pulse * 2.5,
-                                        Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 75),
-                                    );
-                                }
-                                ui.painter().circle_filled(dot_rect.center(), 3.8, dot_color);
-                                ui.label(
-                                    RichText::new(status_label)
-                                        .size(TYPE_XS)
-                                        .strong()
-                                        .color(t.fg),
-                                );
-                            });
-
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(self.config.shortcut.display_label())
-                                    .size(TYPE_XS)
-                                    .monospace()
-                                    .color(t.muted_fg),
-                            );
-                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let close_hint = if self.config.run_in_background {
+                            "Close window, keep the shortcut working"
+                        } else {
+                            "Quit Vocalize"
+                        };
+                        if window_control(ui, p, WindowControl::Close, close_hint).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        let (kind, hint) = if maximized {
+                            (WindowControl::Restore, "Restore")
+                        } else {
+                            (WindowControl::Maximize, "Maximize")
+                        };
+                        if window_control(ui, p, kind, hint).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                        }
+                        if window_control(ui, p, WindowControl::Minimize, "Minimize").clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                        ui.add_space(12.0);
+                        self.show_recording_state(ui, p);
+                    });
                 });
             });
+    }
+
+    fn show_recording_state(&self, ui: &mut Ui, p: &Palette) {
+        let (label, color) = match (self.dictation_state, self.active_target) {
+            (DictationState::Idle, _) => return,
+            (DictationState::LoadingModel, _) => ("Loading voice model", p.ink_soft),
+            (DictationState::Listening, DictationTarget::SystemWide) => {
+                ("Recording for another app", p.red)
+            }
+            (DictationState::Listening, DictationTarget::Playground) => ("Recording", p.red),
+            (DictationState::Finalizing, _) => ("Finishing the last words", p.ink_soft),
+        };
+        ui.add(
+            egui::Label::new(RichText::new(label).font(kit::bold(kit::SMALL)).color(color))
+                .selectable(false),
+        );
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 5.0, color);
+    }
+
+    fn show_notice(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((msg, is_error)) = self.status_banner.clone() else {
+            return;
+        };
+        let mut dismiss = false;
+        egui::TopBottomPanel::top("notice")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(p.shade)
+                    .inner_margin(Margin::symmetric(18, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    dismiss = kit::button(ui, p, kit::Tone::Plain, None, "Dismiss").clicked();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let (icon, color) = if is_error {
+                            (IconKind::Alert, p.red)
+                        } else {
+                            (IconKind::Check, p.ink)
+                        };
+                        draw_icon(ui, 16.0, icon, color);
+                        ui.add(egui::Label::new(RichText::new(msg).color(color)).wrap());
+                    });
+                });
+            });
+        if dismiss {
+            self.status_banner = None;
+            self.status_banner_at = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowControl {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn window_control(ui: &mut Ui, p: &Palette, kind: WindowControl, hint: &str) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(46.0, ui.available_height()), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
+    let (fill, fg) = match (resp.hovered(), kind) {
+        (true, WindowControl::Close) => (p.red_fill, Color32::WHITE),
+        (true, _) => (p.shade, p.ink),
+        _ => (Color32::TRANSPARENT, p.ink_soft),
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(2.0_f32, p.pen),
+            StrokeKind::Inside,
+        );
+    }
+    let stroke = Stroke::new(1.4_f32, fg);
+    let glyph = Rect::from_center_size(rect.center(), Vec2::splat(11.0));
+    match kind {
+        WindowControl::Minimize => {
+            painter.hline(glyph.x_range(), glyph.center().y, stroke);
+        }
+        WindowControl::Maximize => {
+            painter.rect_stroke(glyph, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+        }
+        WindowControl::Restore => {
+            let front = Rect::from_min_max(glyph.min + Vec2::new(0.0, 3.0), glyph.max - Vec2::new(3.0, 0.0));
+            painter.rect_stroke(front, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+            painter.add(Shape::line(
+                vec![
+                    glyph.min + Vec2::new(3.0, 0.0),
+                    glyph.right_top(),
+                    glyph.max - Vec2::new(0.0, 3.0),
+                ],
+                stroke,
+            ));
+        }
+        WindowControl::Close => {
+            painter.line_segment([glyph.left_top(), glyph.right_bottom()], stroke);
+            painter.line_segment([glyph.right_top(), glyph.left_bottom()], stroke);
+        }
+    }
+    resp.on_hover_text(hint)
+}
+
+/// Without a system frame the window edges have to start a resize themselves.
+fn resize_from_edges(ctx: &egui::Context) {
+    use egui::ResizeDirection as Dir;
+    const GRIP: f32 = 5.0;
+
+    let (maximized, pos, pressed) = ctx.input(|i| {
+        (
+            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false),
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+        )
+    });
+    let Some(pos) = pos.filter(|_| !maximized) else {
+        return;
+    };
+    let r = ctx.screen_rect();
+    let (w, e) = (pos.x < r.left() + GRIP, pos.x > r.right() - GRIP);
+    let (n, s) = (pos.y < r.top() + GRIP, pos.y > r.bottom() - GRIP);
+    let (dir, cursor) = match (n, s, w, e) {
+        (true, _, true, _) => (Dir::NorthWest, CursorIcon::ResizeNorthWest),
+        (true, _, _, true) => (Dir::NorthEast, CursorIcon::ResizeNorthEast),
+        (_, true, true, _) => (Dir::SouthWest, CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (Dir::SouthEast, CursorIcon::ResizeSouthEast),
+        (true, ..) => (Dir::North, CursorIcon::ResizeNorth),
+        (_, true, ..) => (Dir::South, CursorIcon::ResizeSouth),
+        (_, _, true, _) => (Dir::West, CursorIcon::ResizeWest),
+        (_, _, _, true) => (Dir::East, CursorIcon::ResizeEast),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if pressed {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
     }
 }
 
@@ -1261,73 +1200,35 @@ impl eframe::App for VocalizeApp {
         }
 
         let t = ThemeTokens::for_mode(self.dark_mode);
-        self.show_sidebar(ctx, &t);
+        let p = Palette::for_mode(self.dark_mode);
+        self.show_title_bar(ctx, &p);
+        self.show_notice(ctx, &p);
 
+        // The dictation page runs to the window edge; the other screens keep a margin.
+        let margin = if self.active_section == NavSection::Playground {
+            Margin::ZERO
+        } else {
+            Margin::symmetric(32, 24)
+        };
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(t.bg)
-                    .inner_margin(Margin::symmetric(SPACE_LG as i8, SPACE_LG as i8)),
-            )
-            .show(ctx, |ui| {
-                // Transient status banner
-                if let Some((msg, is_error)) = self.status_banner.clone() {
-                    let (bg, fg, border) = if is_error {
-                        (t.danger_bg, t.primary, t.accent_border)
-                    } else {
-                        (t.success_bg, t.success, t.border)
-                    };
-                    let mut dismiss = false;
-                    Frame::new()
-                        .fill(bg)
-                        .stroke(Stroke::new(1.0_f32, border))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                draw_icon(
-                                    ui,
-                                    15.0,
-                                    if is_error {
-                                        IconKind::Alert
-                                    } else {
-                                        IconKind::Check
-                                    },
-                                    fg,
-                                );
-                                ui.label(RichText::new(&msg).size(TYPE_SM).color(fg));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::splat(20.0),
-                                        Sense::click(),
-                                    );
-                                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                    paint_icon(
-                                        ui.painter(),
-                                        rect.shrink(3.0),
-                                        IconKind::Close,
-                                        fg,
-                                    );
-                                    if resp.clicked() {
-                                        dismiss = true;
-                                    }
-                                });
-                            });
-                        });
-                    if dismiss {
-                        self.status_banner = None;
-                        self.status_banner_at = None;
-                    }
-                    ui.add_space(SPACE_MD);
-                }
-
-                match self.active_section {
-                    NavSection::Playground => playground::show(self, ui, &t),
-                    NavSection::Models => models_view::show(self, ui, &t),
-                    NavSection::Settings => settings_view::show(self, ui, &t),
-                }
+            .frame(Frame::new().fill(p.sheet).inner_margin(margin))
+            .show(ctx, |ui| match self.active_section {
+                NavSection::Playground => playground::show(self, ui, &p),
+                NavSection::Models => models_view::show(self, ui, &t),
+                NavSection::Settings => settings_view::show(self, ui, &t),
             });
 
         settings_view::show_shortcut_capture_modal(self, ctx, &t);
+
+        // Outline that the missing system frame would have drawn.
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "window_edge".into()))
+            .rect_stroke(
+                ctx.screen_rect(),
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, p.rule),
+                StrokeKind::Inside,
+            );
+        // Last, so its cursor wins over the widgets below the edge.
+        resize_from_edges(ctx);
     }
 }

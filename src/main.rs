@@ -51,7 +51,8 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Vocalize — Local TinyASR Voice Typing")
+            .with_title("Vocalize")
+            .with_decorations(false) // the app draws its own title bar
             .with_inner_size([1040.0, 720.0])
             .with_min_inner_size([800.0, 560.0]),
         ..Default::default()
