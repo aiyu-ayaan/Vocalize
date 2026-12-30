@@ -481,22 +481,22 @@ impl TextInjector {
             if shift {
                 kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, true)])
                     .context("failed to emit shift press")?;
-                thread::sleep(Duration::from_millis(3));
+                thread::sleep(Duration::from_millis(2));
             }
 
             kb.emit(&[key_event(key, true)])
                 .context("failed to emit key press")?;
-            thread::sleep(Duration::from_millis(3));
+            thread::sleep(Duration::from_millis(2));
             kb.emit(&[key_event(key, false)])
                 .context("failed to emit key release")?;
 
             if shift {
-                thread::sleep(Duration::from_millis(3));
+                thread::sleep(Duration::from_millis(2));
                 kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, false)])
                     .context("failed to emit shift release")?;
             }
 
-            thread::sleep(Duration::from_millis(3));
+            thread::sleep(Duration::from_millis(2));
         }
         Ok(())
     }
