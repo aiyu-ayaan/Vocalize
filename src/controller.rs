@@ -1,16 +1,19 @@
 use crate::asr::{DictationConfig, DictationHandle};
 use crate::config::{AppConfig, AppPaths};
 use crate::hotkey::HotkeyListener;
-use crate::injector::TextInjector;
+use crate::hud::PillHudProcess;
+use crate::injector::{TextInjector, compute_live_diff};
 use crate::models::ModelManager;
+use crate::theme;
 use crate::types::{
     DictationState, DictationTarget, HotkeyEvent, HotkeyMode, ShortcutConfig, TranscriptEvent,
 };
 use crossbeam_channel::{Receiver, Sender, select};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 /// Commands sent from the UI (or CLI) to the background dictation supervisor.
@@ -22,6 +25,8 @@ pub enum ControllerCommand {
     StopDictation,
     /// Push updated configuration to the background supervisor & hotkey listener.
     UpdateConfig(AppConfig),
+    /// Temporarily pause or resume the global hotkey listener (e.g. during shortcut capture).
+    SetHotkeyPaused(bool),
     /// Shut down the background supervisor cleanly.
     Shutdown,
 }
@@ -57,10 +62,12 @@ impl BackgroundController {
 
         let hotkey_shortcut = Arc::new(Mutex::new(initial_config.shortcut.clone()));
         let hotkey_enabled = Arc::new(AtomicBool::new(initial_config.global_shortcut_enabled));
+        let modifiers_held = Arc::new(AtomicBool::new(false));
 
         let (hotkey_listener, hotkey_warning) = match HotkeyListener::start(
             Arc::clone(&hotkey_shortcut),
             Arc::clone(&hotkey_enabled),
+            Arc::clone(&modifiers_held),
             hotkey_tx,
         ) {
             Ok(listener) => {
@@ -88,6 +95,7 @@ impl BackgroundController {
                     initial_config,
                     hotkey_shortcut,
                     hotkey_enabled,
+                    modifiers_held,
                     hotkey_listener,
                     hotkey_rx,
                     cmd_rx,
@@ -118,6 +126,10 @@ impl BackgroundController {
         let _ = self.cmd_tx.send(ControllerCommand::UpdateConfig(config));
     }
 
+    pub fn set_hotkey_paused(&self, paused: bool) {
+        let _ = self.cmd_tx.send(ControllerCommand::SetHotkeyPaused(paused));
+    }
+
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         let _ = self.cmd_tx.send(ControllerCommand::Shutdown);
@@ -133,12 +145,28 @@ impl Drop for BackgroundController {
     }
 }
 
+/// Waits briefly for physically held modifier keys (Ctrl/Alt/Shift/Super) to be released
+/// before injecting keystrokes, preventing accidental OS shortcuts like Ctrl+Alt+L (screen lock).
+fn wait_for_modifiers_released(modifiers_held: &AtomicBool, timeout: Duration) {
+    let start = Instant::now();
+    let mut waited = false;
+    while modifiers_held.load(Ordering::Relaxed) && start.elapsed() < timeout {
+        waited = true;
+        thread::sleep(Duration::from_millis(10));
+    }
+    if waited {
+        // Brief settle delay so the display server processes the physical modifier release.
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn supervisor_loop(
     models_dir: std::path::PathBuf,
     mut config: AppConfig,
     hotkey_shortcut: Arc<Mutex<ShortcutConfig>>,
     hotkey_enabled: Arc<AtomicBool>,
+    modifiers_held: Arc<AtomicBool>,
     _hotkey_listener: Option<HotkeyListener>,
     hotkey_rx: Receiver<HotkeyEvent>,
     cmd_rx: Receiver<ControllerCommand>,
@@ -147,11 +175,16 @@ fn supervisor_loop(
 ) {
     let model_manager = ModelManager::new(models_dir);
     let mut injector = TextInjector::new();
+    let mut hud = PillHudProcess::new();
     let (transcript_tx, transcript_rx) = crossbeam_channel::unbounded::<TranscriptEvent>();
 
     let mut dictation_state = DictationState::Idle;
     let mut active_target = DictationTarget::Playground;
     let mut dictation_handle: Option<DictationHandle> = None;
+    let mut hotkey_paused = false;
+    let mut pending_injections: VecDeque<String> = VecDeque::new();
+    let mut session_committed = String::new();
+    let mut live_typed = String::new();
 
     let start_session = |target: DictationTarget,
                          config: &AppConfig,
@@ -265,8 +298,18 @@ fn supervisor_loop(
                         if let Ok(mut guard) = hotkey_shortcut.lock() {
                             *guard = new_cfg.shortcut.clone();
                         }
-                        hotkey_enabled.store(new_cfg.global_shortcut_enabled, Ordering::Relaxed);
+                        hotkey_enabled.store(
+                            new_cfg.global_shortcut_enabled && !hotkey_paused,
+                            Ordering::Relaxed,
+                        );
                         config = new_cfg;
+                    }
+                    Ok(ControllerCommand::SetHotkeyPaused(paused)) => {
+                        hotkey_paused = paused;
+                        hotkey_enabled.store(
+                            config.global_shortcut_enabled && !hotkey_paused,
+                            Ordering::Relaxed,
+                        );
                     }
                     Ok(ControllerCommand::Shutdown) | Err(_) => {
                         break;
@@ -275,7 +318,7 @@ fn supervisor_loop(
             }
             recv(hotkey_rx) -> msg => {
                 if let Ok(ev) = msg {
-                    if !config.global_shortcut_enabled {
+                    if !config.global_shortcut_enabled || hotkey_paused {
                         continue;
                     }
                     let _ = event_tx.send(ControllerEvent::HotkeyTriggered(ev));
@@ -328,24 +371,84 @@ fn supervisor_loop(
                     match &ev {
                         TranscriptEvent::StateChanged(state) => {
                             dictation_state = *state;
-                            if *state == DictationState::Idle {
+                            if *state == DictationState::LoadingModel {
+                                session_committed.clear();
+                                live_typed.clear();
+                            } else if *state == DictationState::Idle {
                                 dictation_handle = None;
+                                session_committed.clear();
+                                live_typed.clear();
                             }
+                            let dark = theme::resolve_dark_mode(config.theme, None);
+                            hud.set_state(*state, dark);
+                        }
+                        TranscriptEvent::Interim(text) => {
+                            let interim = text.trim();
+                            let combined = if session_committed.is_empty() {
+                                interim.to_string()
+                            } else if interim.is_empty() {
+                                session_committed.clone()
+                            } else {
+                                format!("{session_committed} {interim}")
+                            };
+                            if !combined.is_empty() {
+                                let wc = combined.split_whitespace().count();
+                                hud.set_text(&combined, wc);
+                            }
+
+                            // Live Typing: stream interim ASCII words directly at cursor when no
+                            // OS modifier (Ctrl/Alt/Super) is currently held.
+                            if config.live_typing
+                                && active_target == DictationTarget::SystemWide
+                                && !interim.is_empty()
+                                && interim.is_ascii()
+                                && !modifiers_held.load(Ordering::Relaxed)
+                                && pending_injections.is_empty()
+                            {
+                                let (bs, suffix) = compute_live_diff(&live_typed, interim);
+                                if bs > 0 || !suffix.is_empty() {
+                                    if injector
+                                        .apply_live_diff(bs, suffix, &modifiers_held)
+                                        .is_ok()
+                                    {
+                                        live_typed = interim.to_string();
+                                    }
+                                }
+                            }
+                        }
+                        TranscriptEvent::AudioLevel(level) => {
+                            hud.set_level(*level);
                         }
                         TranscriptEvent::Commit(text) => {
                             let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                if !session_committed.is_empty() {
+                                    session_committed.push(' ');
+                                }
+                                session_committed.push_str(trimmed);
+                                let wc = session_committed.split_whitespace().count();
+                                hud.set_text(&session_committed, wc);
+                            }
                             if !trimmed.is_empty() && active_target == DictationTarget::SystemWide {
                                 let payload = if config.trailing_space {
                                     format!("{trimmed} ")
                                 } else {
                                     trimmed.to_string()
                                 };
-                                if let Err(err) = injector.inject_text(&payload, config.injection_mode) {
-                                    warn!("System-wide text injection failed: {err:#}");
-                                    let _ = event_tx.send(ControllerEvent::Notice {
-                                        message: format!("Text injection failed: {err}"),
-                                        is_error: true,
-                                    });
+                                if !live_typed.is_empty()
+                                    && payload.is_ascii()
+                                    && !modifiers_held.load(Ordering::Relaxed)
+                                {
+                                    let (bs, suffix) = compute_live_diff(&live_typed, &payload);
+                                    if let Err(err) =
+                                        injector.apply_live_diff(bs, suffix, &modifiers_held)
+                                    {
+                                        warn!("Live typing finalize failed: {err:#}");
+                                    }
+                                    live_typed.clear();
+                                } else {
+                                    live_typed.clear();
+                                    pending_injections.push_back(payload);
                                 }
                             }
                         }
@@ -354,11 +457,62 @@ fn supervisor_loop(
                     let _ = event_tx.send(ControllerEvent::Transcript(ev));
                 }
             }
-            default(Duration::from_millis(50)) => {}
+            default(Duration::from_millis(20)) => {}
+        }
+
+        // Flush all queued system-wide text as one combined payload once Ctrl/Alt/Super are released.
+        if !pending_injections.is_empty() && !modifiers_held.load(Ordering::Relaxed) {
+            wait_for_modifiers_released(&modifiers_held, Duration::from_millis(200));
+            if !modifiers_held.load(Ordering::Relaxed) {
+                let mut combined = String::new();
+                while let Some(part) = pending_injections.pop_front() {
+                    combined.push_str(&part);
+                }
+                if !combined.is_empty() {
+                    if let Err(err) =
+                        injector.inject_text(&combined, config.injection_mode, &modifiers_held)
+                    {
+                        warn!("System-wide text injection failed: {err:#}");
+                        let _ = event_tx.send(ControllerEvent::Notice {
+                            message: format!("Text injection failed: {err}"),
+                            is_error: true,
+                        });
+                    }
+                }
+            }
         }
     }
 
     if let Some(handle) = dictation_handle.take() {
         handle.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_modifiers_released_returns_immediately_when_clear() {
+        let held = AtomicBool::new(false);
+        let start = Instant::now();
+        wait_for_modifiers_released(&held, Duration::from_millis(200));
+        assert!(start.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn wait_for_modifiers_released_waits_until_cleared() {
+        let held = Arc::new(AtomicBool::new(true));
+        let held_bg = Arc::clone(&held);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            held_bg.store(false, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        wait_for_modifiers_released(&held, Duration::from_millis(300));
+        let elapsed = start.elapsed();
+        t.join().unwrap();
+        assert!(elapsed >= Duration::from_millis(30));
+        assert!(elapsed < Duration::from_millis(250));
     }
 }

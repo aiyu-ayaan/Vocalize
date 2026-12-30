@@ -3,6 +3,7 @@ pub mod audio;
 pub mod config;
 pub mod controller;
 pub mod hotkey;
+pub mod hud;
 pub mod injector;
 pub mod models;
 pub mod theme;
