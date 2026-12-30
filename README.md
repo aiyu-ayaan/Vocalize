@@ -20,10 +20,22 @@ A local, on-device voice typing desktop application written in Rust, powered by 
 - **Modifier-Safe Text Injection**: Queries the Linux kernel (`EVIOCGKEY`) before every virtual keystroke so physically held `Ctrl`/`Alt`/`Super` keys never combine with injected text to trigger OS shortcuts
 - **Live Typing (Left-to-Right Streaming)**: Optional append-only cursor streaming that types stabilized words left-to-right with zero backspacing or flickering (in Toggle mode or with modifier-free shortcuts like `Pause` / `F9`)
 - **Zero-Focus-Steal Pill HUD**: Always-on-top bottom-center overlay (`GTK3 WindowType.POPUP` override-redirect on Linux) that follows the focused monitor across multi-display setups, showing pulsing state, live waveform, word count, and streaming text without stealing focus
-- **Playground & Model Manager**: Built-in dictation sandbox, one-click Hugging Face model downloads with progress/cancellation, live audio visualizer, Auto/Dark/Light Swiss Minimalism theme, and headless `--background` daemon mode
+- **Dictate, Models & Settings UI**: Native `eframe`/`egui` desktop UI with custom title bar, sidebar navigation, Light/Dark system theme, one-click Hugging Face model downloads, `cosmic-text` multi-script shaping (Latin, Devanagari, Arabic/Urdu/Persian, Thai, CJK), and headless `--background` daemon mode
 
 Architecture docs: [`development/docs/ARCHITECTURE.md`](development/docs/ARCHITECTURE.md).
 UI design tokens: [`design-system/vocalize/MASTER.md`](design-system/vocalize/MASTER.md).
+
+---
+
+## Screenshots
+
+| Dictate | Models |
+| :---: | :---: |
+| ![Dictate](assets/screenshots/dictate.png) | ![Models](assets/screenshots/models.png) |
+
+| Settings |
+| :---: |
+| ![Settings](assets/screenshots/settings.png) |
 
 ---
 
@@ -52,7 +64,7 @@ flowchart LR
 | `src/hud.rs` | Non-focus-stealing bottom-center pill HUD with AT-SPI2 / X11 multi-monitor focus tracking |
 | `src/models.rs` | Full 38-pack TinyASR catalog + Silero VAD / TinyLID / TinyPar async downloader & gzip decompressor |
 | `src/config.rs` | Atomic XDG JSON configuration (`~/.config/vocalize/config.json`) |
-| `src/ui/` | `eframe`/`egui` Swiss Minimalism UI (`playground.rs`, `models_view.rs`, `settings_view.rs`) |
+| `src/ui/` | `eframe`/`egui` desktop UI (`kit.rs`, `transcript.rs` with `cosmic-text` shaping, `playground.rs` Dictate view, `models_view.rs`, `settings_view.rs`) |
 | `src/windows_backend.rs` | Windows Win32 WaveIn audio, `GetAsyncKeyState` hotkey listener, and `SendInput` Unicode injector |
 | `crates/tinyasr/` | Vendored source-only `tinyasr` Rust crate (Apache-2.0) |
 
@@ -117,7 +129,7 @@ Log out and back in for the `input` group change to take effect. You can verify 
 cargo test
 ```
 
-On first launch, open **Models** (or click **Download Required Models** in Playground) to download your preferred language pack and `silero_vad.onnx`.
+On first launch, open **Models** to download your preferred language pack and `silero_vad.onnx`.
 
 ---
 

@@ -1,0 +1,306 @@
+# Automated release, driven by a marker at the START of a commit subject on master.
+# Version maths: scripts/release-version.mjs.
+#
+#   !alpha  (nothing released) -> 0.0.1-alpha.1     !fix    1.4.2 -> 1.4.3
+#   !alpha  0.0.1-alpha.1      -> 0.0.1-alpha.2     !feat   1.4.2 -> 1.5.0
+#   !beta   0.0.1-alpha.3      -> 0.0.1-beta.1      !major  1.4.2 -> 2.0.0
+#   !stable 0.0.1-beta.2       -> 0.0.1             !patch  rebuild the released version in place
+#
+# A scope of platform names limits what is built: !alpha(linux), !fix(linux,windows).
+#
+# Two steps:
+#   1. A marker on master opens a release PR: version bumped, CHANGELOG entry written.
+#      Nothing is built.
+#   2. Merging that PR builds Linux and Windows binaries, creates the tag and GitHub Release.
+
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'pr = open the release PR; release = build and publish the version master carries; patch = rebuild that version in place'
+        required: true
+        default: pr
+        type: choice
+        options: [pr, release, patch]
+      marker:
+        description: 'Release type (pr mode only)'
+        default: alpha
+        type: choice
+        options: [alpha, beta, stable, fix, feat, major]
+      targets:
+        description: 'What to build (pr and patch modes): all, or any of linux,windows'
+        default: all
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write # delete the build artifacts once they are published
+
+# Never two at once: the second would compute its version from a state the first is changing.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      marker: ${{ steps.plan.outputs.marker }}
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+      targets: ${{ steps.plan.outputs.targets }}
+      channel: ${{ steps.plan.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/release-version.mjs --check
+
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
+          MARKER: ${{ inputs.marker }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          cargo_ver() { sed -n '/^\[package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' | head -n1; }
+          current="$(cargo_ver < Cargo.toml)"
+          previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          previous="${previous#v}"
+          scope="$(printf '%s' "${INPUT_TARGETS:-all}" | tr -d ' ')"
+
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "!$([ "$MODE" = patch ] && echo patch || echo "$MARKER")(${scope}): manual" > subjects.txt
+          elif [ -n "$(echo "$BEFORE_SHA" | tr -d 0)" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            git log "$BEFORE_SHA..$GITHUB_SHA" --format=%s > subjects.txt
+          else
+            git log -1 --format=%s > subjects.txt
+          fi
+          cat subjects.txt
+          plan="$(node scripts/release-version.mjs --current "${previous:-0.0.0}" --subjects-file subjects.txt)"
+          field() { printf '%s\n' "$plan" | sed -n "s/^$1=//p"; }
+
+          prev_cargo_ver="$(git show HEAD^:Cargo.toml 2>/dev/null | cargo_ver || true)"
+          if [ "$EVENT" = workflow_dispatch ] && [ "$MODE" = release ]; then
+            mode=release
+          elif [ "$EVENT" = push ] && [ -n "$prev_cargo_ver" ] && [ "$prev_cargo_ver" != "$current" ]; then
+            mode=release # the release PR was merged
+          elif [ "$(field marker)" = patch ]; then
+            mode=patch
+          elif [ "$(field release)" = true ]; then
+            mode=pr
+          else
+            mode=none
+          fi
+
+          case "$mode" in
+            pr)
+              version="$(field version)"
+              targets="$(field targets)" ;;
+            release)
+              version="$current"
+              targets="$(tr -d '[:space:]' < .github/release-targets 2>/dev/null || true)" ;;
+            patch)
+              version="$previous"
+              targets="$(field targets)"
+              [ -n "$previous" ] || { echo "::error::Nothing has been released yet; !patch has nothing to rebuild."; exit 1; }
+              [ "$previous" = "$current" ] || { echo "::error::master carries $current but the last release is $previous."; exit 1; } ;;
+          esac
+          case "${version:-}" in
+            *-alpha.*) channel=alpha ;;
+            *-beta.*) channel=beta ;;
+            *) channel=latest ;;
+          esac
+          {
+            echo "mode=$mode"
+            echo "marker=$(field marker)"
+            echo "version=${version:-}"
+            echo "previous=$previous"
+            echo "targets=${targets:-linux,windows}"
+            echo "channel=$channel"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # --- Step 1: the release PR ------------------------------------------------
+
+  release-pr:
+    name: Release PR for v${{ needs.plan.outputs.version }}
+    needs: plan
+    if: needs.plan.outputs.mode == 'pr'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Bump the version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
+
+      - name: Record what this release builds
+        run: echo "${{ needs.plan.outputs.targets }}" > .github/release-targets
+
+      - name: Write the CHANGELOG entry
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: |
+          {
+            echo "## v${VERSION} ($(date -u +%Y-%m-%d))"
+            echo
+            git log ${PREVIOUS:+"v${PREVIOUS}..HEAD"} --no-merges --format='- %s' | grep -v '^- chore(release)' || true
+            echo
+            cat CHANGELOG.md 2>/dev/null || true
+          } > CHANGELOG.next.md
+          mv CHANGELOG.next.md CHANGELOG.md
+
+      - name: Open or update the release PR
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          commit-message: 'chore(release): v${{ needs.plan.outputs.version }}'
+          title: 'chore(release): v${{ needs.plan.outputs.version }}'
+          body: |
+            Automated release PR, opened by a `!${{ needs.plan.outputs.marker }}` marker on master.
+
+            | | |
+            | --- | --- |
+            | From | `${{ needs.plan.outputs.previous || 'nothing released yet' }}` |
+            | To | `${{ needs.plan.outputs.version }}` |
+            | Builds | `${{ needs.plan.outputs.targets }}` |
+
+            The CHANGELOG diff is the release note; edit it in this branch if it reads badly.
+
+            **Merging this PR is what releases.** Closing it releases nothing.
+          branch: chore/release-v${{ needs.plan.outputs.version }}
+          base: master
+          delete-branch: true
+
+      - name: Ensure the PR exists
+        if: steps.pr.outputs.pull-request-number == ''
+        run: |
+          echo "::error::No release PR was created. Allow GitHub Actions to create pull requests (Settings > Actions > General) or add a RELEASE_TOKEN secret."
+          exit 1
+
+      - run: echo "Release PR ${{ steps.pr.outputs.pull-request-url }}" >> "$GITHUB_STEP_SUMMARY"
+
+  # --- Step 2: merging that PR is the release --------------------------------
+
+  linux:
+    name: Linux x86_64
+    needs: plan
+    if: contains(fromJSON('["release","patch"]'), needs.plan.outputs.mode) && contains(needs.plan.outputs.targets, 'linux')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libgl1-mesa-dev libfontconfig1-dev
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package tarball
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mkdir -p "dist/vocalize-v${VERSION}-linux-x86_64"
+          cp target/release/vocalize LICENSE README.md run.sh install-autostart.sh "dist/vocalize-v${VERSION}-linux-x86_64/"
+          tar -C dist -czf "dist/vocalize-v${VERSION}-linux-x86_64.tar.gz" "vocalize-v${VERSION}-linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows x86_64
+    needs: plan
+    if: contains(fromJSON('["release","patch"]'), needs.plan.outputs.mode) && contains(needs.plan.outputs.targets, 'windows')
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          $dir = "dist/vocalize-v$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target/release/vocalize.exe, LICENSE, README.md $dir
+          Compress-Archive -Path $dir -DestinationPath "dist/vocalize-v$env:VERSION-windows-x86_64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish v${{ needs.plan.outputs.version }}
+    needs: [plan, linux, windows]
+    if: >-
+      !cancelled() && contains(fromJSON('["release","patch"]'), needs.plan.outputs.mode)
+      && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: '{linux,windows}'
+      - name: Say so when the Windows build is missing
+        if: needs.windows.result != 'skipped' && hashFiles('artifacts/windows/*') == ''
+        run: echo "::warning::The Windows build failed; this release ships without it."
+      - name: GitHub Release
+        run: |
+          files="$(find artifacts/linux artifacts/windows -type f 2>/dev/null || true)"
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            [ -z "$files" ] || gh release upload "v$VERSION" $files --clobber
+          else
+            awk -v h="## v$VERSION " 'index($0, h) == 1 { on = 1; next } /^## v/ { on = 0 } on' CHANGELOG.md > notes.md
+            {
+              echo
+              echo "Built for this release: \`${{ needs.plan.outputs.targets }}\`"
+            } >> notes.md
+            gh release create "v$VERSION" $files --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md \
+              $([ "$CHANNEL" = latest ] && echo --latest || echo --prerelease)
+          fi
+
+      - name: Delete the build artifacts
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[].id' |
+            xargs -r -I{} gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/{}"
+
+      - run: echo "Released v$VERSION ($CHANNEL) https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
