@@ -181,6 +181,7 @@ fn supervisor_loop(
 
     let mut dictation_state = DictationState::Idle;
     let mut active_target = DictationTarget::Playground;
+    let mut active_engine = ModelEngine::TinyAsr;
     let mut dictation_handle: Option<DictationHandle> = None;
     let mut hotkey_paused = false;
     let mut pending_injections: VecDeque<String> = VecDeque::new();
@@ -193,6 +194,7 @@ fn supervisor_loop(
                          model_manager: &ModelManager,
                          dictation_state: &mut DictationState,
                          active_target: &mut DictationTarget,
+                         active_engine: &mut ModelEngine,
                          dictation_handle: &mut Option<DictationHandle>,
                          transcript_tx: &Sender<TranscriptEvent>,
                          event_tx: &Sender<ControllerEvent>| {
@@ -246,6 +248,7 @@ fn supervisor_loop(
         };
 
         *active_target = target;
+        *active_engine = model_info.engine;
         let _ = event_tx.send(ControllerEvent::TargetChanged(target));
 
         match DictationHandle::start(cfg, transcript_tx.clone()) {
@@ -292,6 +295,7 @@ fn supervisor_loop(
                             &model_manager,
                             &mut dictation_state,
                             &mut active_target,
+                            &mut active_engine,
                             &mut dictation_handle,
                             &transcript_tx,
                             &event_tx,
@@ -313,7 +317,7 @@ fn supervisor_loop(
                             && (config.shortcut.ctrl
                                 || config.shortcut.alt
                                 || config.shortcut.super_key);
-                        if config.live_typing && !ptt_mod {
+                        if config.live_typing && !ptt_mod && active_engine == ModelEngine::TinyAsr {
                             let dark = theme::resolve_dark_mode(config.theme, None);
                             hud.set_state(DictationState::Idle, dark);
                         }
@@ -345,6 +349,7 @@ fn supervisor_loop(
                                     &model_manager,
                                     &mut dictation_state,
                                     &mut active_target,
+                                    &mut active_engine,
                                     &mut dictation_handle,
                                     &transcript_tx,
                                     &event_tx,
@@ -364,6 +369,7 @@ fn supervisor_loop(
                                     &model_manager,
                                     &mut dictation_state,
                                     &mut active_target,
+                                    &mut active_engine,
                                     &mut dictation_handle,
                                     &transcript_tx,
                                     &event_tx,
@@ -383,6 +389,7 @@ fn supervisor_loop(
             recv(transcript_rx) -> msg => {
                 if let Ok(ev) = msg {
                     let live_typing_active = config.live_typing
+                        && active_engine == ModelEngine::TinyAsr
                         && !(config.hotkey_mode == HotkeyMode::PushToTalk
                             && (config.shortcut.ctrl
                                 || config.shortcut.alt

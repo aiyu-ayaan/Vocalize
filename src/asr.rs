@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use transcribe_rs::onnx::moonshine::{MoonshineModel, MoonshineVariant};
@@ -322,7 +322,55 @@ fn run_worker(
     Ok(())
 }
 
+type CachedOnnxModel = (ModelEngine, PathBuf, Box<dyn SpeechModel + Send>);
+
+fn onnx_model_cache() -> &'static Mutex<Option<CachedOnnxModel>> {
+    static CACHE: OnceLock<Mutex<Option<CachedOnnxModel>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn take_or_load_onnx_model(
+    engine: ModelEngine,
+    path: &PathBuf,
+) -> Result<Box<dyn SpeechModel + Send>> {
+    if let Ok(mut guard) = onnx_model_cache().lock() {
+        if let Some((cached_eng, cached_path, model)) = guard.take() {
+            if cached_eng == engine && &cached_path == path {
+                return Ok(model);
+            }
+        }
+    }
+
+    let model: Box<dyn SpeechModel + Send> = match engine {
+        ModelEngine::Parakeet => Box::new(
+            ParakeetModel::load(path, &Quantization::Int8)
+                .map_err(|e| anyhow::anyhow!("failed to load Parakeet ONNX model: {e}"))?,
+        ),
+        ModelEngine::Moonshine => Box::new(
+            MoonshineModel::load(path, MoonshineVariant::Base, &Quantization::default())
+                .map_err(|e| anyhow::anyhow!("failed to load Moonshine ONNX model: {e}"))?,
+        ),
+        ModelEngine::SenseVoice => Box::new(
+            SenseVoiceModel::load(path, &Quantization::Int8)
+                .map_err(|e| anyhow::anyhow!("failed to load SenseVoice ONNX model: {e}"))?,
+        ),
+        ModelEngine::TinyAsr => unreachable!("TinyAsr handled in run_worker"),
+    };
+    Ok(model)
+}
+
+fn return_onnx_model_to_cache(
+    engine: ModelEngine,
+    path: PathBuf,
+    model: Box<dyn SpeechModel + Send>,
+) {
+    if let Ok(mut guard) = onnx_model_cache().lock() {
+        *guard = Some((engine, path, model));
+    }
+}
+
 /// Runs ONNX STT models (NVIDIA Parakeet V3, Moonshine Base, SenseVoice) via `transcribe-rs`.
+/// Caches the loaded model across sessions so subsequent dictations start instantly.
 fn run_onnx_worker(
     cfg: DictationConfig,
     event_tx: &Sender<TranscriptEvent>,
@@ -330,35 +378,20 @@ fn run_onnx_worker(
 ) -> Result<()> {
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::LoadingModel));
 
-    let mut model: Box<dyn SpeechModel + Send> = match cfg.engine {
-        ModelEngine::Parakeet => Box::new(
-            ParakeetModel::load(&cfg.asr_path, &Quantization::Int8)
-                .map_err(|e| anyhow::anyhow!("failed to load Parakeet ONNX model: {e}"))?,
-        ),
-        ModelEngine::Moonshine => Box::new(
-            MoonshineModel::load(
-                &cfg.asr_path,
-                MoonshineVariant::Base,
-                &Quantization::default(),
-            )
-            .map_err(|e| anyhow::anyhow!("failed to load Moonshine ONNX model: {e}"))?,
-        ),
-        ModelEngine::SenseVoice => Box::new(
-            SenseVoiceModel::load(&cfg.asr_path, &Quantization::Int8)
-                .map_err(|e| anyhow::anyhow!("failed to load SenseVoice ONNX model: {e}"))?,
-        ),
-        ModelEngine::TinyAsr => unreachable!("TinyAsr handled in run_worker"),
-    };
-
-    if stop_flag.load(Ordering::Acquire) {
-        return Ok(());
-    }
-
+    // Start microphone capture immediately so speech spoken during initial model load isn't lost.
     let (sample_tx, sample_rx) = crossbeam_channel::unbounded::<Vec<f32>>();
     let (level_tx, level_rx) = crossbeam_channel::bounded::<f32>(32);
 
     let capture = AudioCapture::start(cfg.input_device.as_deref(), sample_tx, level_tx)
         .context("failed to start audio capture")?;
+
+    let mut model = match take_or_load_onnx_model(cfg.engine, &cfg.asr_path) {
+        Ok(m) => m,
+        Err(err) => {
+            capture.stop();
+            return Err(err);
+        }
+    };
 
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Listening));
 
@@ -392,7 +425,7 @@ fn run_onnx_worker(
         recorded.extend_from_slice(&frame);
     }
 
-    if !recorded.is_empty() {
+    let transcribe_res = if !recorded.is_empty() {
         let lang = if cfg.auto_detect
             || cfg.language.trim().is_empty()
             || cfg.language.trim().eq_ignore_ascii_case("auto")
@@ -405,18 +438,36 @@ fn run_onnx_worker(
             language: lang,
             ..Default::default()
         };
-        let result = model
-            .transcribe(&recorded, &opts)
-            .map_err(|e| anyhow::anyhow!("ONNX transcription failed: {e}"))?;
-        let trimmed = result.text.trim();
-        if !trimmed.is_empty() {
-            let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+        let dur_secs = recorded.len() as f32 / SAMPLE_RATE as f32;
+        tracing::info!(
+            engine = ?cfg.engine,
+            seconds = format_args!("{dur_secs:.2}"),
+            "transcribing buffered audio with ONNX engine"
+        );
+        match model.transcribe(&recorded, &opts) {
+            Ok(result) => {
+                let trimmed = result.text.trim();
+                tracing::info!(
+                    engine = ?cfg.engine,
+                    chars = trimmed.len(),
+                    "ONNX transcription complete"
+                );
+                if !trimmed.is_empty() {
+                    let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+                }
+                Ok(())
+            }
+            Err(e) => Err(anyhow::anyhow!("ONNX transcription failed: {e}")),
         }
-    }
+    } else {
+        Ok(())
+    };
+
+    return_onnx_model_to_cache(cfg.engine, cfg.asr_path, model);
 
     let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
     let _ = event_tx.send(TranscriptEvent::AudioLevel(0.0));
-    Ok(())
+    transcribe_res
 }
 
 fn drain_levels(level_rx: &Receiver<f32>, event_tx: &Sender<TranscriptEvent>) {

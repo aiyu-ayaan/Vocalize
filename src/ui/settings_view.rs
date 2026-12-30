@@ -617,6 +617,9 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
             && (app.config.shortcut.ctrl
                 || app.config.shortcut.alt
                 || app.config.shortcut.super_key);
+        let live_typing_batch_model = app
+            .active_model_info()
+            .is_some_and(|m| m.engine != crate::types::ModelEngine::TinyAsr);
 
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -628,7 +631,15 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
             {
                 changed = true;
             }
-            if app.config.live_typing && live_typing_blocked_by_ptt {
+            if app.config.live_typing && live_typing_batch_model {
+                pill_badge(
+                    ui,
+                    "Batch model (commits on stop)",
+                    t.warning_bg,
+                    t.warning,
+                    Some(t.warning),
+                );
+            } else if app.config.live_typing && live_typing_blocked_by_ptt {
                 pill_badge(
                     ui,
                     "Inactive in Push-to-Talk with Ctrl/Alt/Super",
@@ -638,7 +649,26 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
                 );
             }
         });
-        if app.config.live_typing && live_typing_blocked_by_ptt {
+        if app.config.live_typing && live_typing_batch_model {
+            ui.add_space(SPACE_XS);
+            Frame::new()
+                .fill(t.warning_bg)
+                .stroke(Stroke::new(1.0_f32, t.warning))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        draw_icon(ui, 14.0, IconKind::Alert, t.warning);
+                        ui.label(
+                            RichText::new(
+                                "ONNX models (Parakeet, Moonshine, SenseVoice) transcribe on stop, so the pill HUD stays active and text is inserted when you stop speaking. Switch to a TinyASR pack for live streaming.",
+                            )
+                            .size(TYPE_XS)
+                            .color(t.warning),
+                        );
+                    });
+                });
+        } else if app.config.live_typing && live_typing_blocked_by_ptt {
             ui.add_space(SPACE_XS);
             Frame::new()
                 .fill(t.warning_bg)
