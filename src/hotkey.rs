@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux_hotkey {
 use crate::types::{HotkeyEvent, ShortcutConfig};
 use anyhow::{anyhow, Result};
 use crossbeam_channel::Sender;
@@ -612,4 +614,23 @@ mod tests {
         let (_ok, detail) = check_evdev_access();
         assert!(!detail.is_empty());
     }
+}
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_hotkey::*;
+
+#[cfg(target_os = "windows")]
+pub use crate::windows_backend::{
+    WinHotkeyListener as HotkeyListener, check_hotkey_access as check_evdev_access,
+};
+
+#[cfg(target_os = "windows")]
+pub fn supported_key_names() -> &'static [&'static str] {
+    &[
+        "Space", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
+        "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7",
+        "8", "9", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Tab",
+        "Enter", "Backspace", "Insert", "Pause", "Escape",
+    ]
 }

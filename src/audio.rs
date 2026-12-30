@@ -62,7 +62,8 @@ fn select_backend() -> Option<AudioBackend> {
     }
 }
 
-/// Detects the preferred available Linux audio capture CLI backend.
+/// Detects the preferred available audio capture backend.
+#[cfg(not(target_os = "windows"))]
 pub fn detect_audio_backend() -> String {
     match select_backend() {
         Some(AudioBackend::PwRecord) => "PipeWire (pw-record)".to_string(),
@@ -72,7 +73,11 @@ pub fn detect_audio_backend() -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub use crate::windows_backend::detect_audio_backend;
+
 /// Lists available microphone input devices via `pactl`, filtering out `.monitor` loopback sources.
+#[cfg(not(target_os = "windows"))]
 pub fn list_input_devices() -> Vec<AudioDevice> {
     if let Ok(output) = Command::new("pactl").args(["list", "sources"]).output() {
         if output.status.success() {
@@ -182,12 +187,17 @@ pub(crate) fn decode_frame(bytes: &[u8], is_i16: bool, out: &mut Vec<f32>) {
 }
 
 /// Live 16 kHz mono audio capture backed by PipeWire (`pw-record`), PulseAudio (`parec`), or ALSA (`arecord`).
+#[cfg(not(target_os = "windows"))]
 pub struct AudioCapture {
     stop_flag: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     reader_thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(target_os = "windows")]
+pub use crate::windows_backend::{WinAudioCapture as AudioCapture, list_input_devices};
+
+#[cfg(not(target_os = "windows"))]
 impl AudioCapture {
     /// Starts capturing 16 kHz mono f32 audio in 640-sample (40 ms) frames.
     pub fn start(
@@ -334,6 +344,7 @@ impl AudioCapture {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl Drop for AudioCapture {
     fn drop(&mut self) {
         self.shutdown();

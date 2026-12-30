@@ -1,8 +1,12 @@
 pub mod asr;
 pub mod audio;
 pub mod config;
+pub mod controller;
 pub mod hotkey;
 pub mod injector;
 pub mod models;
+pub mod theme;
 pub mod types;
 pub mod ui;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_backend;

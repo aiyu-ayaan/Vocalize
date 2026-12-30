@@ -1,4 +1,4 @@
-use crate::types::{HotkeyMode, InjectionMode, ShortcutConfig};
+use crate::types::{HotkeyMode, InjectionMode, ShortcutConfig, ThemePreference};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,10 @@ pub struct AppConfig {
     pub beam_width: usize,
     /// Append trailing space after each committed utterance in system-wide mode.
     pub trailing_space: bool,
+    /// UI color theme preference (Auto follows system theme, Dark, or Light).
+    pub theme: ThemePreference,
+    /// Keep running in the background when the window is closed so global shortcuts stay active.
+    pub run_in_background: bool,
 }
 
 impl Default for AppConfig {
@@ -47,6 +51,8 @@ impl Default for AppConfig {
             threads: 0,
             beam_width: 4,
             trailing_space: true,
+            theme: ThemePreference::Auto,
+            run_in_background: true,
         }
     }
 }

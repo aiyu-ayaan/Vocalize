@@ -14,6 +14,18 @@ pub enum NavSection {
     Settings,
 }
 
+/// UI color theme preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemePreference {
+    /// Follow the operating system / desktop environment theme automatically.
+    #[default]
+    Auto,
+    /// Always use dark theme.
+    Dark,
+    /// Always use light theme.
+    Light,
+}
+
 /// How the global shortcut controls recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum HotkeyMode {

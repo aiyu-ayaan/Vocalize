@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux_injector {
 use crate::hotkey::{check_evdev_access, VIRTUAL_KEYBOARD_NAME};
 use crate::types::{InjectionMode, SystemDiagnostics};
 use anyhow::{anyhow, Context, Result};
@@ -561,5 +563,35 @@ mod tests {
         assert!(injector
             .inject_text("", InjectionMode::ClipboardPaste)
             .is_ok());
+    }
+}
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_injector::*;
+
+#[cfg(target_os = "windows")]
+pub use crate::windows_backend::{
+    check_injector_access as check_uinput_access, detect_clipboard_tool, gather_diagnostics,
+};
+
+#[cfg(target_os = "windows")]
+pub struct TextInjector;
+
+#[cfg(target_os = "windows")]
+impl Default for TextInjector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl TextInjector {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn inject_text(&mut self, text: &str, mode: crate::types::InjectionMode) -> anyhow::Result<()> {
+        crate::windows_backend::inject_text(text, mode)
     }
 }
