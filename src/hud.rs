@@ -21,7 +21,8 @@ import sys, json, math, threading, time
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, GLib
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, GLib, Pango, PangoCairo
 import cairo
 try:
     gi.require_version("Atspi", "2.0")
@@ -29,8 +30,18 @@ try:
 except Exception:
     Atspi = None
 
-PILL_W = 420
-PILL_H = 50
+PILL_W = 520
+PILL_H = 54
+LEVELS = 40
+
+# Same colours as Palette in src/ui/kit.rs.
+def rgb(h):
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+LIGHT = {"sheet": rgb("EDF3E9"), "rule": rgb("B4C8B3"), "soft": rgb("43564A"),
+         "pen": rgb("2340A6"), "red": rgb("BE1E2D")}
+DARK = {"sheet": rgb("172B22"), "rule": rgb("355043"), "soft": rgb("A3B9A9"),
+        "pen": rgb("A9BCFF"), "red": rgb("C42B37")}
 BOTTOM_MARGIN = 52
 
 class PillHud(Gtk.Window):
@@ -55,7 +66,8 @@ class PillHud(Gtk.Window):
         self.state = "idle"
         self.text = ""
         self.words = 0
-        self.levels = [0.0] * 10
+        self.levels = [0.0] * LEVELS
+        self.placed_at = 0.0
         self.dark = True
         self.t0 = time.monotonic()
 
@@ -195,9 +207,13 @@ class PillHud(Gtk.Window):
                 self.hide()
             self.text = ""
             self.words = 0
-            self.levels = [0.0] * 10
+            self.levels = [0.0] * LEVELS
         else:
-            self.position_bottom_center()
+            # Finding the focused window asks every running app, so not on each audio level.
+            now = time.monotonic()
+            if not self.get_visible() or now - self.placed_at > 1.0:
+                self.position_bottom_center()
+                self.placed_at = time.monotonic()
             if not self.get_visible():
                 self.show_all()
                 self.position_bottom_center()
@@ -209,106 +225,87 @@ class PillHud(Gtk.Window):
             self.queue_draw()
         return True
 
+    def layout(self, cr, text, size):
+        layout = PangoCairo.create_layout(cr)
+        layout.set_font_description(
+            Pango.FontDescription(f"Gentium Book Plus, Gentium, Serif {size}"))
+        layout.set_text(text, -1)
+        return layout
+
     def on_draw(self, widget, cr):
-        w = float(PILL_W)
-        h = float(PILL_H)
-        r = h / 2.0
+        w, h, r = float(PILL_W), float(PILL_H), 6.0
+        c = DARK if self.dark else LIGHT
+        listening = self.state == "listening"
 
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
-        # Pill path
+        # A slip of the same paper as the main window
         cr.new_sub_path()
-        cr.arc(w - r, r, r - 1.0, -math.pi / 2, math.pi / 2)
-        cr.arc(r, r, r - 1.0, math.pi / 2, 3 * math.pi / 2)
+        cr.arc(w - r - 1, r + 1, r, -math.pi / 2, 0)
+        cr.arc(w - r - 1, h - r - 1, r, 0, math.pi / 2)
+        cr.arc(r + 1, h - r - 1, r, math.pi / 2, math.pi)
+        cr.arc(r + 1, r + 1, r, math.pi, 3 * math.pi / 2)
         cr.close_path()
-
-        if self.dark:
-            cr.set_source_rgba(0.07, 0.09, 0.15, 0.96)
-        else:
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.97)
+        cr.set_source_rgb(*c["sheet"])
         cr.fill_preserve()
-
-        if self.state == "listening":
-            border = (0.86, 0.15, 0.15, 0.95)
-            dot = (0.86, 0.15, 0.15, 1.0)
-            fallback = "Listening..."
-        elif self.state == "loading":
-            border = (0.96, 0.62, 0.04, 0.95)
-            dot = (0.96, 0.62, 0.04, 1.0)
-            fallback = "Loading model..."
-        else:
-            border = (0.15, 0.39, 0.92, 0.95)
-            dot = (0.15, 0.39, 0.92, 1.0)
-            fallback = "Finalizing..."
-
-        cr.set_source_rgba(*border)
-        cr.set_line_width(1.6)
+        cr.set_source_rgb(*c["rule"])
+        cr.set_line_width(1.0)
         cr.stroke()
 
-        # Pulsing indicator dot
-        cx, cy = 24.0, h / 2.0
-        if self.state == "listening":
-            pulse = 0.5 + 0.5 * math.sin((time.monotonic() - self.t0) * 5.0)
-            cr.arc(cx, cy, 5.0 + pulse * 3.5, 0, 2 * math.pi)
-            cr.set_source_rgba(dot[0], dot[1], dot[2], 0.32)
-            cr.fill()
-        cr.arc(cx, cy, 5.0, 0, 2 * math.pi)
-        cr.set_source_rgba(*dot)
-        cr.fill()
+        # Margin rule: red and thick only while the microphone records
+        cr.set_source_rgb(*(c["red"] if listening else c["soft"]))
+        cr.set_line_width(4.0 if listening else 1.0)
+        cr.move_to(16.0, 1.5)
+        cr.line_to(16.0, h - 1.5)
+        cr.stroke()
 
-        # Compact 10-bar live waveform
-        wave_x = 42.0
-        bar_w = 2.6
-        gap = 2.2
-        max_h = 22.0
-        cr.set_source_rgba(*dot)
-        for i, lvl in enumerate(self.levels):
-            amp = max(0.16, lvl) if self.state == "listening" else 0.16
-            bh = max(3.0, max_h * amp)
-            bx = wave_x + i * (bar_w + gap)
-            by = cy - bh / 2.0
-            cr.rectangle(bx, by, bar_w, bh)
-            cr.fill()
+        right = w - 16.0
+        if self.words > 0:
+            count = self.layout(cr, str(self.words), 11)
+            cw, ch = count.get_pixel_size()
+            right -= cw
+            cr.set_source_rgb(*c["soft"])
+            cr.move_to(right, (h - ch) / 2.0)
+            PangoCairo.show_layout(cr, count)
+            right -= 12.0
 
-        # Live text preview (tail-truncated so newest words stay visible, with word count)
-        label = self.text.strip()
-        is_live = bool(label)
-        if not is_live:
-            label = fallback
-        else:
-            prefix = f"{self.words}w · " if self.words > 0 else ""
-            max_body = max(16, 40 - len(prefix))
-            if len(label) > max_body:
-                label = prefix + "…" + label[-(max_body - 1):].lstrip()
-            else:
-                label = prefix + label
+        text = " ".join(self.text.split())
+        waiting = {"listening": "Listening", "loading": "Loading voice model"}
+        label = self.layout(cr, text or waiting.get(self.state, "Finishing"), 14)
+        left = 30.0
+        room = right - left - (96.0 if listening else 0.0)
+        if label.get_pixel_size()[0] > room:
+            # Cut at the start, so the newest words stay visible.
+            label.set_ellipsize(Pango.EllipsizeMode.START)
+            label.set_width(int(room * Pango.SCALE))
+            label.set_single_paragraph_mode(True)
+        tw, th = label.get_pixel_size()
+        cr.set_source_rgb(*(c["pen"] if text else c["soft"]))
+        cr.move_to(left, (h - th) / 2.0)
+        PangoCairo.show_layout(cr, label)
 
-        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
-                            cairo.FONT_WEIGHT_BOLD if is_live else cairo.FONT_WEIGHT_NORMAL)
-        cr.set_font_size(13.5 if is_live else 12.5)
-        if is_live:
-            if self.dark:
-                cr.set_source_rgba(0.97, 0.98, 0.99, 1.0)
-            else:
-                cr.set_source_rgba(0.06, 0.09, 0.16, 1.0)
-        else:
-            if self.dark:
-                cr.set_source_rgba(0.58, 0.64, 0.72, 1.0)
-            else:
-                cr.set_source_rgba(0.28, 0.33, 0.41, 1.0)
-
-        ext = cr.text_extents(label)
-        tx = 98.0
-        ty = cy + ext.height / 2.0 - 1.0
-        cr.save()
-        cr.rectangle(tx, 0, w - tx - 18.0, h)
-        cr.clip()
-        cr.move_to(tx, ty)
-        cr.show_text(label)
-        cr.restore()
+        # The voice runs into the words, as on the Dictate page (voice_stroke in playground.rs)
+        if listening:
+            start = left + tw + 12.0
+            span = right - start
+            t = time.monotonic() - self.t0
+            x = 0.0
+            cr.new_path()
+            while x <= span:
+                u = x / span
+                pos = u * (LEVELS - 1)
+                i = int(pos)
+                nxt = self.levels[min(i + 1, LEVELS - 1)]
+                level = self.levels[i] + (nxt - self.levels[i]) * (pos - i)
+                shape = math.sin(x * 0.30 + t * 9.0) * 0.65 + math.sin(x * 0.17 + t * 5.0) * 0.35
+                cr.line_to(start + x, h / 2.0 + shape * level * min(u * 5.0, 1.0) * 15.0)
+                x += 1.5
+            cr.set_source_rgb(*c["pen"])
+            cr.set_line_width(2.0)
+            cr.stroke()
         return False
 
 hud = PillHud()

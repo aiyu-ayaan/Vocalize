@@ -1,186 +1,139 @@
-use super::{
-    IconKind, SPACE_MD, SPACE_SM, SPACE_XS, TYPE_BASE, TYPE_LG, TYPE_SM, TYPE_XS, ThemeTokens,
-    VocalizeApp, card_frame, draw_icon, pill_badge, section_header, styled_action_button,
-};
+use super::kit::{self, Palette, Tone};
+use super::{IconKind, VocalizeApp, draw_icon};
 use crate::hotkey;
 use crate::models::ModelManager;
-use crate::types::{HotkeyMode, InjectionMode, ShortcutConfig, ThemePreference};
+use crate::types::{HotkeyMode, InjectionMode, ModelEngine, ShortcutConfig, ThemePreference};
 use egui::{
     Align, ComboBox, CornerRadius, Event, Frame, Id, Key, Layout, Margin, Modal, RichText,
-    ScrollArea, Slider, Stroke, Ui, Vec2,
+    ScrollArea, Slider, Stroke, Ui, Vec2, ViewportCommand,
 };
 
-pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
-    section_header(
-        ui,
-        t,
-        "Settings",
-        "Configure global shortcuts, system-wide text injection, audio input, and diagnostics.",
-    );
-
-    ui.add_space(SPACE_MD);
-
+pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     ScrollArea::vertical()
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = SPACE_MD;
-
-            show_shortcut_card(app, ui, t);
-            show_injection_card(app, ui, t);
-            show_audio_engine_card(app, ui, t);
-            show_appearance_card(app, ui, t);
-            show_diagnostics_card(app, ui, t);
+            ui.set_max_width((ui.available_width() - 14.0).min(900.0));
+            show_shortcut(app, ui, p);
+            show_typing(app, ui, p);
+            show_recognition(app, ui, p);
+            show_app(app, ui, p);
+            show_system_check(app, ui, p);
         });
 }
 
-fn show_shortcut_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
+fn section(ui: &mut Ui, p: &Palette, title: &str, rows: impl FnOnce(&mut Ui)) {
+    kit::heading(ui, p, title);
+    ui.add_space(4.0);
+    rows(ui);
+    ui.add_space(30.0);
+}
+
+/// One setting: what it does on the left, its control on the right.
+fn row(ui: &mut Ui, p: &Palette, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+    kit::rule(ui, p);
+    ui.add_space(6.0);
+    ui.horizontal_top(|ui| {
+        let text_width = (ui.available_width() * 0.42).min(340.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_width, 34.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_width(text_width);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(5.0);
+                ui.label(RichText::new(title).font(kit::bold(kit::BODY)).color(p.ink));
+                if !detail.is_empty() {
+                    ui.label(kit::soft(detail, p));
+                }
+            },
+        );
+        ui.add_space(20.0);
+        ui.vertical(control);
+    });
+    ui.add_space(8.0);
+}
+
+fn warning(ui: &mut Ui, p: &Palette, text: &str) {
+    ui.horizontal_top(|ui| {
+        draw_icon(ui, 18.0, IconKind::Alert, p.warn);
+        ui.add(egui::Label::new(RichText::new(text).size(kit::SMALL).color(p.warn)).wrap());
+    });
+}
+
+fn show_shortcut(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     let mut changed = false;
     let mut open_capture = false;
 
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Global Shortcut")
-                    .size(TYPE_BASE)
-                    .strong()
-                    .color(t.fg),
+    section(ui, p, "Shortcut", |ui| {
+        row(ui, p, "Dictate in any app", "Works while Vocalize is in the background.", |ui| {
+            changed |= kit::switch(
+                ui,
+                p,
+                &mut app.config.global_shortcut_enabled,
+                "Dictate in any app",
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if styled_action_button(
-                    ui,
-                    Some(IconKind::Keyboard),
-                    "Map Shortcut",
-                    t.accent,
-                    t.accent_hover,
-                    t.on_accent,
-                    None,
-                    30.0,
-                )
-                .on_hover_text("Open a pop-up window to press and map your own key combination")
-                .clicked()
-                {
-                    open_capture = true;
-                }
-                pill_badge(
-                    ui,
-                    &app.config.shortcut.display_label(),
-                    t.muted_bg,
-                    t.fg,
-                    Some(t.border),
-                );
+            if let Some(warn) = &app.hotkey_warning {
+                warning(ui, p, warn);
+            }
+        });
+        row(ui, p, "Keys", "", |ui| {
+            ui.horizontal(|ui| {
+                kit::keycaps(ui, p, &app.config.shortcut.display_label(), kit::BODY);
+                ui.add_space(6.0);
+                open_capture = kit::button(ui, p, Tone::Plain, None, "Change").clicked();
             });
         });
-
-        ui.add_space(SPACE_SM);
-
-        if ui
-            .checkbox(
-                &mut app.config.global_shortcut_enabled,
-                "Enable system-wide voice typing shortcut",
-            )
-            .changed()
-        {
-            changed = true;
-        }
-
-        ui.add_space(SPACE_XS);
-
-        // Modifiers + trigger key dropdown
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(RichText::new("Modifiers:").size(TYPE_SM).color(t.muted_fg));
-            if ui.checkbox(&mut app.config.shortcut.ctrl, "Ctrl").changed() {
-                changed = true;
-            }
-            if ui.checkbox(&mut app.config.shortcut.alt, "Alt").changed() {
-                changed = true;
-            }
-            if ui
-                .checkbox(&mut app.config.shortcut.shift, "Shift")
-                .changed()
-            {
-                changed = true;
-            }
-            if ui
-                .checkbox(&mut app.config.shortcut.super_key, "Super")
-                .changed()
-            {
-                changed = true;
-            }
-
-            ui.separator();
-
-            ui.label(RichText::new("Trigger key:").size(TYPE_SM).color(t.muted_fg));
-            ComboBox::from_id_salt("settings_trigger_key")
-                .width(120.0)
-                .selected_text(&app.config.shortcut.key)
-                .show_ui(ui, |ui| {
-                    for &key_name in hotkey::supported_key_names() {
-                        if ui
-                            .selectable_value(
-                                &mut app.config.shortcut.key,
-                                key_name.to_string(),
-                                key_name,
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
+        row(
+            ui,
+            p,
+            "Set keys by hand",
+            "For keys the recorder cannot catch, such as Pause.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let sc = &mut app.config.shortcut;
+                    changed |= ui.checkbox(&mut sc.ctrl, "Ctrl").changed();
+                    changed |= ui.checkbox(&mut sc.alt, "Alt").changed();
+                    changed |= ui.checkbox(&mut sc.shift, "Shift").changed();
+                    changed |= ui.checkbox(&mut sc.super_key, "Super").changed();
+                    ComboBox::from_id_salt("settings_trigger_key")
+                        .width(120.0)
+                        .selected_text(&app.config.shortcut.key)
+                        .show_ui(ui, |ui| {
+                            for &key in hotkey::supported_key_names() {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut app.config.shortcut.key,
+                                        key.to_string(),
+                                        key,
+                                    )
+                                    .changed();
+                            }
+                        });
                 });
+            },
+        );
+        let detail = match app.config.hotkey_mode {
+            HotkeyMode::Toggle => "Press once to start and again to stop.",
+            HotkeyMode::PushToTalk => "Vocalize listens only while you hold the keys.",
+        };
+        row(ui, p, "When pressed", detail, |ui| {
+            changed |= kit::choice(
+                ui,
+                p,
+                &mut app.config.hotkey_mode,
+                &[
+                    (HotkeyMode::Toggle, "Start and stop"),
+                    (HotkeyMode::PushToTalk, "Hold to talk"),
+                ],
+            );
         });
-
-        ui.add_space(SPACE_SM);
-
-        // Hotkey mode: Toggle vs Push-to-Talk
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Hotkey Mode:").size(TYPE_SM).color(t.muted_fg));
-            if ui
-                .radio_value(
-                    &mut app.config.hotkey_mode,
-                    HotkeyMode::Toggle,
-                    "Toggle (press to start / stop)",
-                )
-                .changed()
-            {
-                changed = true;
-            }
-            if ui
-                .radio_value(
-                    &mut app.config.hotkey_mode,
-                    HotkeyMode::PushToTalk,
-                    "Push-to-Talk (hold while speaking)",
-                )
-                .changed()
-            {
-                changed = true;
-            }
-        });
-
-        if let Some(ref warn) = app.hotkey_warning {
-            ui.add_space(SPACE_SM);
-            Frame::new()
-                .fill(t.warning_bg)
-                .stroke(Stroke::new(1.0_f32, t.warning))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        draw_icon(ui, 15.0, IconKind::Alert, t.warning);
-                        ui.label(RichText::new(warn).size(TYPE_XS).color(t.warning));
-                    });
-                });
-        }
     });
 
     if open_capture {
         app.open_shortcut_capture();
     }
     if changed {
-        app.sync_hotkey_config();
         app.save_config();
     }
 }
@@ -281,12 +234,11 @@ fn is_unmodified_typing_key(sc: &ShortcutConfig) -> bool {
     !is_function_or_special
 }
 
-/// Renders the interactive pop-up modal that lets the user press a keyboard combination
-/// to manually map their global shortcut.
+/// Dialog that records the next key combination as the global shortcut.
 pub(crate) fn show_shortcut_capture_modal(
     app: &mut VocalizeApp,
     ctx: &egui::Context,
-    t: &ThemeTokens,
+    p: &Palette,
 ) {
     let Some(mut state) = app.shortcut_capture.clone() else {
         return;
@@ -333,204 +285,83 @@ pub(crate) fn show_shortcut_capture_modal(
     let modal_resp = Modal::new(Id::new("shortcut_capture_modal"))
         .frame(
             Frame::new()
-                .fill(t.card)
-                .stroke(Stroke::new(1.0_f32, t.border))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(20)),
+                .fill(p.sheet)
+                .stroke(Stroke::new(1.0_f32, p.ink_soft))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(26)),
         )
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(430.0);
+            kit::heading(ui, p, "Press the new shortcut");
+            ui.label(kit::soft(
+                format!(
+                    "It replaces {}. Esc cancels.",
+                    app.config.shortcut.display_label()
+                ),
+                p,
+            ));
+            ui.add_space(22.0);
 
-            // Header
+            let held = [
+                (live_modifiers.ctrl, "Ctrl"),
+                (live_modifiers.alt, "Alt"),
+                (live_modifiers.shift, "Shift"),
+                (state.super_key, "Super"),
+            ]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect::<Vec<_>>()
+            .join(" + ");
+            let shown = state.captured.as_ref().map_or(held, ShortcutConfig::display_label);
             ui.horizontal(|ui| {
-                draw_icon(ui, 18.0, IconKind::Keyboard, t.accent);
-                ui.label(
-                    RichText::new("Map Global Shortcut")
-                        .size(TYPE_LG)
-                        .strong()
-                        .color(t.fg),
-                );
+                ui.set_min_height(44.0);
+                if shown.is_empty() {
+                    ui.label(
+                        RichText::new("Waiting for your keys")
+                            .font(kit::serif(kit::TRANSCRIPT))
+                            .color(p.pen),
+                    );
+                } else {
+                    kit::keycaps(ui, p, &shown, 24.0);
+                }
             });
+            ui.add_space(18.0);
 
-            ui.add_space(SPACE_XS);
-            ui.label(
-                RichText::new("Press any key combination on your keyboard. Press Esc to cancel.")
-                    .size(TYPE_SM)
-                    .color(t.muted_fg),
-            );
-
-            ui.add_space(SPACE_MD);
-
-            // Key capture display box
-            let has_captured = state.captured.is_some();
-            let box_stroke = if has_captured {
-                Stroke::new(1.5_f32, t.accent)
-            } else {
-                Stroke::new(1.2_f32, t.border)
-            };
-
-            Frame::new()
-                .fill(t.card_alt)
-                .stroke(box_stroke)
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(16, 22))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        if let Some(ref sc) = state.captured {
-                            ui.label(
-                                RichText::new(sc.display_label())
-                                    .size(20.0)
-                                    .monospace()
-                                    .strong()
-                                    .color(t.fg),
-                            );
-                            ui.add_space(SPACE_XS);
-                            ui.label(
-                                RichText::new("Press another key combo to replace, or click Save.")
-                                    .size(TYPE_XS)
-                                    .color(t.muted_fg),
-                            );
-                        } else {
-                            let mut held = Vec::new();
-                            if live_modifiers.ctrl {
-                                held.push("Ctrl");
-                            }
-                            if live_modifiers.alt {
-                                held.push("Alt");
-                            }
-                            if live_modifiers.shift {
-                                held.push("Shift");
-                            }
-                            if state.super_key {
-                                held.push("Super");
-                            }
-
-                            if held.is_empty() {
-                                ui.label(
-                                    RichText::new("Waiting for key press...")
-                                        .size(TYPE_BASE)
-                                        .strong()
-                                        .color(t.muted_fg),
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(format!("{} + ...", held.join(" + ")))
-                                        .size(20.0)
-                                        .monospace()
-                                        .strong()
-                                        .color(t.accent),
-                                );
-                            }
-                            ui.add_space(SPACE_XS);
-                            ui.label(
-                                RichText::new(format!(
-                                    "Current: {}",
-                                    app.config.shortcut.display_label()
-                                ))
-                                .size(TYPE_XS)
-                                .color(t.muted_fg),
-                            );
-                        }
-                    });
-                });
-
-            ui.add_space(SPACE_SM);
-
-            // Optional Super modifier toggle (desktop compositors often intercept Super)
-            if ui
-                .checkbox(
-                    &mut state.super_key,
-                    "Include Super key (for desktops that intercept Super)",
-                )
-                .changed()
-            {
-                if let Some(ref mut sc) = state.captured {
+            ui.horizontal(|ui| {
+                if kit::switch(ui, p, &mut state.super_key, "Include the Super key")
+                    && let Some(sc) = &mut state.captured
+                {
                     sc.super_key = state.super_key;
                 }
-            }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("Include the Super key").color(p.ink));
+                    ui.label(kit::soft("Many desktops keep Super for themselves.", p));
+                });
+            });
 
-            if let Some(ref sc) = state.captured {
-                if is_unmodified_typing_key(sc) {
-                    ui.add_space(SPACE_XS);
-                    Frame::new()
-                        .fill(t.warning_bg)
-                        .stroke(Stroke::new(1.0_f32, t.warning))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                draw_icon(ui, 14.0, IconKind::Alert, t.warning);
-                                ui.label(
-                                    RichText::new(
-                                        "Tip: Adding Ctrl, Alt, or Super prevents interfering with normal typing.",
-                                    )
-                                    .size(TYPE_XS)
-                                    .color(t.warning),
-                                );
-                            });
-                        });
+            if state.captured.as_ref().is_some_and(is_unmodified_typing_key) {
+                ui.add_space(8.0);
+                warning(
+                    ui,
+                    p,
+                    "This key alone would start dictation while you type. Add Ctrl, Alt or Super.",
+                );
+            }
+            ui.add_space(22.0);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(state.captured.is_some(), |ui| {
+                    should_save = kit::button(ui, p, Tone::Ink, None, "Save shortcut").clicked();
+                });
+                if kit::button(ui, p, Tone::Plain, None, "Cancel").clicked() {
+                    should_cancel = true;
                 }
-            }
-
-            ui.add_space(SPACE_MD);
-
-            // Footer buttons
-            ui.horizontal(|ui| {
                 if state.captured.is_some()
-                    && styled_action_button(
-                        ui,
-                        None,
-                        "Clear",
-                        t.card_alt,
-                        t.muted_bg,
-                        t.fg,
-                        Some(t.border),
-                        34.0,
-                    )
-                    .clicked()
+                    && kit::button(ui, p, Tone::Plain, None, "Try again").clicked()
                 {
                     state.captured = None;
                 }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
-
-                    let can_save = state.captured.is_some();
-                    if ui
-                        .add_enabled_ui(can_save, |ui| {
-                            styled_action_button(
-                                ui,
-                                Some(IconKind::Check),
-                                "Save Shortcut",
-                                if can_save { t.accent } else { t.muted_bg },
-                                if can_save { t.accent_hover } else { t.muted_bg },
-                                if can_save { t.on_accent } else { t.muted_fg },
-                                None,
-                                34.0,
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        should_save = true;
-                    }
-
-                    if styled_action_button(
-                        ui,
-                        None,
-                        "Cancel",
-                        t.card_alt,
-                        t.muted_bg,
-                        t.fg,
-                        Some(t.border),
-                        34.0,
-                    )
-                    .clicked()
-                    {
-                        should_cancel = true;
-                    }
-                });
             });
         });
 
@@ -552,149 +383,65 @@ pub(crate) fn show_shortcut_capture_modal(
     }
 }
 
-fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
+fn show_typing(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     let mut changed = false;
+    let sc = &app.config.shortcut;
+    let held_keys_block_live = app.config.hotkey_mode == HotkeyMode::PushToTalk
+        && (sc.ctrl || sc.alt || sc.super_key);
+    let writes_in_phrases = app
+        .active_model_info()
+        .is_some_and(|m| m.engine != ModelEngine::TinyAsr);
 
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new("Text Injection")
-                .size(TYPE_BASE)
-                .strong()
-                .color(t.fg),
+    section(ui, p, "Typing into other apps", |ui| {
+        row(
+            ui,
+            p,
+            "Live typing",
+            "Words appear at the cursor while you speak, not only after each phrase.",
+            |ui| {
+                changed |= kit::switch(ui, p, &mut app.config.live_typing, "Live typing");
+                if app.config.live_typing && held_keys_block_live {
+                    warning(
+                        ui,
+                        p,
+                        "Paused for this shortcut: held Ctrl, Alt or Super would mix with the text, so it is typed when you let go. Use \"Start and stop\", or a single key such as Pause or F9.",
+                    );
+                } else if app.config.live_typing && writes_in_phrases {
+                    ui.label(kit::soft("This model updates in phrases, at short pauses.", p));
+                }
+            },
         );
-        ui.add_space(SPACE_SM);
-
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            if ui
-                .radio_value(
-                    &mut app.config.injection_mode,
-                    InjectionMode::SmartAuto,
-                    "Smart Auto — direct uinput for ASCII, clipboard paste for Unicode",
-                )
-                .changed()
-            {
-                changed = true;
+        let detail = match app.config.injection_mode {
+            InjectionMode::SmartAuto => {
+                "Types plain letters as keystrokes and pastes everything else."
             }
-            if ui
-                .radio_value(
-                    &mut app.config.injection_mode,
-                    InjectionMode::ClipboardPaste,
-                    "Clipboard Paste — copy via wl-copy / xclip and paste with Ctrl+V",
-                )
-                .changed()
-            {
-                changed = true;
+            InjectionMode::ClipboardPaste => {
+                "Copies the text and pastes it with Ctrl+V. This replaces your clipboard."
             }
-            if ui
-                .radio_value(
-                    &mut app.config.injection_mode,
-                    InjectionMode::DirectUinput,
-                    "Direct uinput — type every ASCII character via virtual keyboard",
-                )
-                .changed()
-            {
-                changed = true;
+            InjectionMode::DirectUinput => {
+                "Types every character as a keystroke. Only plain English letters and signs."
             }
+        };
+        row(ui, p, "Method", detail, |ui| {
+            changed |= kit::choice(
+                ui,
+                p,
+                &mut app.config.injection_mode,
+                &[
+                    (InjectionMode::SmartAuto, "Automatic"),
+                    (InjectionMode::ClipboardPaste, "Paste"),
+                    (InjectionMode::DirectUinput, "Keystrokes"),
+                ],
+            );
         });
-
-        ui.add_space(SPACE_SM);
-
-        if ui
-            .checkbox(
+        row(ui, p, "Space after each phrase", "", |ui| {
+            changed |= kit::switch(
+                ui,
+                p,
                 &mut app.config.trailing_space,
-                "Append trailing space after each committed phrase",
-            )
-            .changed()
-        {
-            changed = true;
-        }
-
-        ui.add_space(SPACE_XS);
-
-        let live_typing_blocked_by_ptt = app.config.hotkey_mode == HotkeyMode::PushToTalk
-            && (app.config.shortcut.ctrl
-                || app.config.shortcut.alt
-                || app.config.shortcut.super_key);
-        let live_typing_batch_model = app
-            .active_model_info()
-            .is_some_and(|m| m.engine != crate::types::ModelEngine::TinyAsr);
-
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(
-                    &mut app.config.live_typing,
-                    "Live Typing — stream words left-to-right at the focused cursor as you speak",
-                )
-                .changed()
-            {
-                changed = true;
-            }
-            if app.config.live_typing && live_typing_blocked_by_ptt {
-                pill_badge(
-                    ui,
-                    "Inactive in Push-to-Talk with Ctrl/Alt/Super",
-                    t.warning_bg,
-                    t.warning,
-                    Some(t.warning),
-                );
-            } else if app.config.live_typing && live_typing_batch_model {
-                pill_badge(
-                    ui,
-                    "Pause-chunked live streaming",
-                    t.success_bg,
-                    t.success,
-                    None,
-                );
-            }
+                "Space after each phrase",
+            );
         });
-        if app.config.live_typing && live_typing_blocked_by_ptt {
-            ui.add_space(SPACE_XS);
-            Frame::new()
-                .fill(t.warning_bg)
-                .stroke(Stroke::new(1.0_f32, t.warning))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        draw_icon(ui, 14.0, IconKind::Alert, t.warning);
-                        ui.label(
-                            RichText::new(
-                                "Live Typing cannot stream while Ctrl, Alt, or Super is held in Push-to-Talk mode (text will inject on release). Switch to Toggle mode or use a modifier-free key like Pause or F9 to enable live cursor streaming.",
-                            )
-                            .size(TYPE_XS)
-                            .color(t.warning),
-                        );
-                    });
-                });
-        }
-
-        ui.add_space(SPACE_SM);
-
-        // Quick Test Voice Typing tip
-        Frame::new()
-            .fill(t.card_alt)
-            .stroke(Stroke::new(1.0_f32, t.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Test Voice Typing")
-                        .size(TYPE_XS)
-                        .strong()
-                        .color(t.fg),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "Focus any text box in Google Chrome, an editor, or a terminal, then press {} to dictate directly into it.",
-                        app.config.shortcut.display_label()
-                    ))
-                    .size(TYPE_XS)
-                    .color(t.muted_fg),
-                );
-            });
     });
 
     if changed {
@@ -702,319 +449,191 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
     }
 }
 
-fn show_audio_engine_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
+fn show_recognition(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
     let mut changed = false;
     let mut download_lid = false;
     let mut refresh_mics = false;
 
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new("Audio & Engine")
-                .size(TYPE_BASE)
-                .strong()
-                .color(t.fg),
-        );
-        ui.add_space(SPACE_SM);
-
-        // Microphone selector + Refresh button
-        let current_mic_label = app
-            .config
-            .input_device
-            .as_deref()
-            .and_then(|name| {
+    section(ui, p, "Microphone and recognition", |ui| {
+        row(ui, p, "Microphone", "", |ui| {
+            const DEFAULT: &str = "System default";
+            let current = app.config.input_device.as_deref().map_or(DEFAULT, |name| {
                 app.input_devices
                     .iter()
                     .find(|d| d.name == name)
-                    .map(|d| d.description.clone())
-                    .or_else(|| Some(name.to_string()))
-            })
-            .unwrap_or_else(|| "System Default Microphone".to_string());
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Microphone:").size(TYPE_SM).color(t.muted_fg));
+                    .map_or(name, |d| d.description.as_str())
+            });
+            let mut picked = None;
             ComboBox::from_id_salt("settings_mic_select")
-                .width(300.0)
-                .selected_text(&current_mic_label)
+                .width(ui.available_width().min(380.0))
+                .selected_text(current)
+                .truncate()
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(
-                            app.config.input_device.is_none(),
-                            "System Default Microphone",
-                        )
+                        .selectable_label(app.config.input_device.is_none(), DEFAULT)
                         .clicked()
                     {
-                        app.config.input_device = None;
-                        changed = true;
+                        picked = Some(None);
                     }
                     for dev in &app.input_devices {
-                        let selected = app.config.input_device.as_deref() == Some(dev.name.as_str());
+                        let selected = app.config.input_device.as_ref() == Some(&dev.name);
                         if ui.selectable_label(selected, &dev.description).clicked() {
-                            app.config.input_device = Some(dev.name.clone());
-                            changed = true;
+                            picked = Some(Some(dev.name.clone()));
                         }
                     }
                 });
-
-            if styled_action_button(
-                ui,
-                Some(IconKind::Refresh),
-                "Refresh",
-                t.card_alt,
-                t.muted_bg,
-                t.fg,
-                Some(t.border),
-                30.0,
-            )
-            .clicked()
-            {
-                refresh_mics = true;
-            }
-        });
-
-        ui.add_space(SPACE_SM);
-
-        // TinyLID auto-detect toggle + installation status
-        let lid_installed = app.is_tinylid_installed();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(
-                    &mut app.config.auto_detect_language,
-                    "Auto-detect spoken language via TinyLID",
-                )
-                .changed()
-            {
+            refresh_mics = kit::button(ui, p, Tone::Plain, None, "Look for microphones").clicked();
+            if let Some(device) = picked {
+                app.config.input_device = device;
                 changed = true;
             }
-
-            if lid_installed {
-                pill_badge(ui, "TinyLID Installed", t.success_bg, t.success, None);
-            } else if app.active_downloads.contains_key("tinylid") {
-                pill_badge(ui, "Downloading TinyLID...", t.muted_bg, t.accent, None);
-            } else {
-                pill_badge(ui, "TinyLID Not Installed", t.warning_bg, t.warning, None);
-                if styled_action_button(
+        });
+        row(
+            ui,
+            p,
+            "Detect the language",
+            "Needs the TinyLID helper, a 4 MB download.",
+            |ui| {
+                changed |= kit::switch(
                     ui,
-                    Some(IconKind::Download),
-                    "Download TinyLID",
-                    t.card_alt,
-                    t.muted_bg,
-                    t.fg,
-                    Some(t.border),
-                    26.0,
-                )
-                .clicked()
-                {
-                    download_lid = true;
+                    p,
+                    &mut app.config.auto_detect_language,
+                    "Detect the language",
+                );
+                if let Some(progress) = app.active_downloads.get("tinylid") {
+                    ui.horizontal(|ui| {
+                        kit::progress(ui, p, progress.fraction(), progress.decompressing, 160.0);
+                    });
+                } else if !app.is_tinylid_installed() {
+                    download_lid = kit::button(
+                        ui,
+                        p,
+                        Tone::Plain,
+                        Some(IconKind::Download),
+                        "Download TinyLID",
+                    )
+                    .clicked();
                 }
-            }
-        });
-
-        ui.add_space(SPACE_SM);
-
-        // CPU threads slider
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("CPU Threads:").size(TYPE_SM).color(t.muted_fg));
-            let mut threads_u32 = app.config.threads as u32;
-            let slider = Slider::new(&mut threads_u32, 0..=16)
-                .custom_formatter(|v, _| {
-                    if v as u32 == 0 {
-                        "Auto".to_string()
-                    } else {
-                        format!("{}", v as u32)
-                    }
-                });
-            if ui.add(slider).changed() {
-                app.config.threads = threads_u32 as usize;
-                changed = true;
-            }
-        });
-
-        ui.add_space(SPACE_XS);
-
-        // Beam width selector
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Beam Width:").size(TYPE_SM).color(t.muted_fg));
-            if ui
-                .radio_value(&mut app.config.beam_width, 1, "1 (Fast Greedy)")
-                .changed()
-            {
-                changed = true;
-            }
-            if ui
-                .radio_value(&mut app.config.beam_width, 4, "4 (Balanced Default)")
-                .changed()
-            {
-                changed = true;
-            }
+            },
+        );
+        row(
+            ui,
+            p,
+            "Priority",
+            "Speed uses less processor time and battery (beam width 1 instead of 4).",
+            |ui| {
+                changed |= kit::choice(
+                    ui,
+                    p,
+                    &mut app.config.beam_width,
+                    &[(4, "Accuracy"), (1, "Speed")],
+                );
+            },
+        );
+        row(ui, p, "Processor threads", "Automatic suits most computers.", |ui| {
+            let slider = Slider::new(&mut app.config.threads, 0..=16).custom_formatter(|v, _| {
+                if v == 0.0 {
+                    "Automatic".to_owned()
+                } else {
+                    format!("{v:.0}")
+                }
+            });
+            changed |= ui.add(slider).changed();
         });
     });
 
     if refresh_mics {
         app.refresh_devices();
-        app.set_banner(
-            format!("Detected {} microphone(s)", app.input_devices.len()),
-            false,
-        );
+        let found = match app.input_devices.len() {
+            1 => "Found 1 microphone".to_owned(),
+            n => format!("Found {n} microphones"),
+        };
+        app.set_banner(found, false);
     }
-    if download_lid {
-        if let Some(lid) = ModelManager::find_by_id("tinylid") {
-            app.start_download(lid);
-        }
+    if download_lid && let Some(lid) = ModelManager::find_by_id("tinylid") {
+        app.start_download(lid);
     }
     if changed {
         app.save_config();
     }
 }
 
-fn show_appearance_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
-    let mut bg_changed = false;
-
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new("Appearance & Background")
-                        .size(TYPE_BASE)
-                        .strong()
-                        .color(t.fg),
-                );
-                ui.label(
-                    RichText::new(
-                        "Auto follows your system theme (GNOME, KDE, Wayland, X11, Windows).",
-                    )
-                    .size(TYPE_XS)
-                    .color(t.muted_fg),
-                );
-            });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (pref, label, icon) in [
-                    (ThemePreference::Light, "Light", Some(IconKind::Sun)),
-                    (ThemePreference::Dark, "Dark", Some(IconKind::Moon)),
-                    (ThemePreference::Auto, "Auto", None),
-                ] {
-                    let active = app.config.theme == pref;
-                    let bg = if active { t.accent } else { t.card_alt };
-                    let hover = if active { t.accent_hover } else { t.muted_bg };
-                    let fg = if active { t.on_accent } else { t.fg };
-                    let border = if active { None } else { Some(t.border) };
-                    if styled_action_button(ui, icon, label, bg, hover, fg, border, 32.0).clicked()
-                    {
-                        app.set_theme_preference(ui.ctx(), pref);
-                    }
-                }
-            });
+fn show_app(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
+    let mut changed = false;
+    section(ui, p, "App", |ui| {
+        row(ui, p, "Theme", "", |ui| {
+            let mut theme = app.config.theme;
+            if kit::choice(
+                ui,
+                p,
+                &mut theme,
+                &[
+                    (ThemePreference::Auto, "Same as system"),
+                    (ThemePreference::Light, "Light"),
+                    (ThemePreference::Dark, "Dark"),
+                ],
+            ) {
+                app.set_theme_preference(ui.ctx(), theme);
+            }
         });
-
-        ui.add_space(SPACE_SM);
-        if ui
-            .checkbox(
-                &mut app.config.run_in_background,
-                "Keep running in background when closing the window (keeps global shortcut active)",
-            )
-            .changed()
-        {
-            bg_changed = true;
-        }
-        ui.label(
-            RichText::new(
-                "Tip: Run `./run.sh --background` to start Vocalize headless with no window.",
-            )
-            .size(TYPE_XS)
-            .color(t.muted_fg),
+        row(
+            ui,
+            p,
+            "Stay ready after closing",
+            "Closing the window minimizes it, so the shortcut keeps working. Start with --background for no window at all.",
+            |ui| {
+                changed = kit::switch(
+                    ui,
+                    p,
+                    &mut app.config.run_in_background,
+                    "Stay ready after closing",
+                );
+            },
         );
+        row(ui, p, "Quit Vocalize", "The shortcut stops working until you open it again.", |ui| {
+            if kit::button(ui, p, Tone::Plain, None, "Quit").clicked() {
+                app.force_quit = true;
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
     });
-
-    if bg_changed {
+    if changed {
         app.save_config();
     }
 }
 
-fn show_diagnostics_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
-    let mut refresh = false;
-
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("System Diagnostics")
-                    .size(TYPE_BASE)
-                    .strong()
-                    .color(t.fg),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if styled_action_button(
-                    ui,
-                    Some(IconKind::Refresh),
-                    "Re-check",
-                    t.card_alt,
-                    t.muted_bg,
-                    t.fg,
-                    Some(t.border),
-                    28.0,
-                )
-                .clicked()
-                {
-                    refresh = true;
-                }
-            });
-        });
-
-        ui.add_space(SPACE_SM);
-
+fn show_system_check(app: &mut VocalizeApp, ui: &mut Ui, p: &Palette) {
+    section(ui, p, "System check", |ui| {
         let d = &app.diagnostics;
-        let audio_ok = !d.audio_backend.to_ascii_lowercase().starts_with("none");
-        let clip_ok = !d.clipboard_tool.to_ascii_lowercase().starts_with("none");
-
-        diagnostic_row(ui, t, "evdev (Global Hotkeys)", d.evdev_accessible, &d.evdev_detail);
-        ui.add_space(6.0);
-        diagnostic_row(ui, t, "uinput (Virtual Keyboard)", d.uinput_accessible, &d.uinput_detail);
-        ui.add_space(6.0);
-        diagnostic_row(ui, t, "Audio Capture Backend", audio_ok, &d.audio_backend);
-        ui.add_space(6.0);
-        diagnostic_row(ui, t, "Clipboard Tool", clip_ok, &d.clipboard_tool);
-    });
-
-    if refresh {
-        app.refresh_diagnostics();
-        app.set_banner("System diagnostics updated", false);
-    }
-}
-
-fn diagnostic_row(ui: &mut Ui, t: &ThemeTokens, title: &str, ok: bool, detail: &str) {
-    Frame::new()
-        .fill(t.card_alt)
-        .stroke(Stroke::new(1.0_f32, t.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (icon, color) = if ok {
-                    (IconKind::Check, t.success)
-                } else {
-                    (IconKind::Alert, t.primary)
-                };
-                draw_icon(ui, 15.0, icon, color);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(title).size(TYPE_SM).strong().color(t.fg));
-                        pill_badge(
-                            ui,
-                            if ok { "OK" } else { "Action Needed" },
-                            if ok { t.success_bg } else { t.danger_bg },
-                            color,
-                            None,
-                        );
+        let found = |tool: &str| !tool.to_ascii_lowercase().starts_with("none");
+        for (title, detail, ok) in [
+            ("Shortcut keys", &d.evdev_detail, d.evdev_accessible),
+            ("Typing", &d.uinput_detail, d.uinput_accessible),
+            ("Sound recording", &d.audio_backend, found(&d.audio_backend)),
+            ("Clipboard", &d.clipboard_tool, found(&d.clipboard_tool)),
+        ] {
+            row(ui, p, title, "", |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(2.0);
+                    let (icon, color, state) = if ok {
+                        (IconKind::Check, p.ink, "Works")
+                    } else {
+                        (IconKind::Alert, p.red, "Needs attention")
+                    };
+                    draw_icon(ui, 18.0, icon, color);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(state).font(kit::bold(kit::BODY)).color(color));
+                        ui.label(kit::soft(detail, p));
                     });
-                    ui.label(RichText::new(detail).size(TYPE_XS).color(t.muted_fg));
                 });
             });
-        });
+        }
+        if kit::button(ui, p, Tone::Plain, None, "Check again").clicked() {
+            app.refresh_diagnostics();
+            app.set_banner("Checked the system again", false);
+        }
+    });
 }
 
 #[cfg(test)]

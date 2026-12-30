@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed once every screen uses the kit
 //! Shared look of the interface: steno paper, ink and pen.
 //!
 //! Colour carries meaning. Blue is "wet ink": words that may still change, and the
@@ -164,6 +163,9 @@ pub(crate) fn apply_visuals(ctx: &egui::Context, dark: bool) {
         s.spacing.item_spacing = Vec2::new(10.0, 8.0);
         s.spacing.button_padding = Vec2::new(12.0, 6.0);
         s.spacing.interact_size = Vec2::new(36.0, CONTROL_HEIGHT);
+        s.spacing.icon_width = 20.0;
+        s.spacing.icon_width_inner = 12.0;
+        s.spacing.icon_spacing = 6.0;
         s.spacing.menu_margin = Margin::same(6);
         for (style, font) in s.text_styles.iter_mut() {
             font.size = match style {

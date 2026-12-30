@@ -15,116 +15,14 @@ use crate::types::{
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Painter, Pos2,
-    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, Visuals,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Painter, Pos2,
+    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
 };
 use kit::Palette;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-// ============================================================================
-// Design System Tokens (MASTER.md — Swiss Minimalism, 4/8px spacing, Inter)
-// ============================================================================
-
-pub(crate) const SPACE_XS: f32 = 4.0;
-pub(crate) const SPACE_SM: f32 = 8.0;
-pub(crate) const SPACE_MD: f32 = 16.0;
-pub(crate) const SPACE_LG: f32 = 24.0;
-
-pub(crate) const TYPE_XS: f32 = 12.0;
-pub(crate) const TYPE_SM: f32 = 14.0;
-pub(crate) const TYPE_BASE: f32 = 16.0;
-pub(crate) const TYPE_LG: f32 = 18.0;
-pub(crate) const TYPE_XL: f32 = 24.0;
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ThemeTokens {
-    pub primary: Color32,        // #DC2626 recording red
-    pub primary_hover: Color32,  // #EF4444
-    pub on_primary: Color32,     // #FFFFFF
-    pub accent: Color32,         // #2563EB waveform blue CTA
-    pub accent_hover: Color32,   // #1D4ED8
-    pub on_accent: Color32,      // #FFFFFF
-    pub bg: Color32,             // main canvas
-    pub sidebar_bg: Color32,     // left nav rail
-    pub card: Color32,           // surface card
-    pub card_alt: Color32,       // subtle nested surface
-    pub fg: Color32,             // primary text (>= 4.5:1)
-    pub muted_fg: Color32,       // secondary text (>= 4.5:1)
-    pub muted_bg: Color32,       // soft badge / callout bg
-    pub recording_tint: Color32, // #FCF1F1 light / dark crimson tint
-    pub border: Color32,         // crisp Swiss hairline
-    pub accent_border: Color32,  // #FAE4E4 light / crimson dark
-    pub success: Color32,
-    pub success_bg: Color32,
-    pub warning: Color32,
-    pub warning_bg: Color32,
-    pub danger_bg: Color32,
-}
-
-impl ThemeTokens {
-    pub fn light() -> Self {
-        Self {
-            primary: Color32::from_rgb(0xDC, 0x26, 0x26),
-            primary_hover: Color32::from_rgb(0xEF, 0x44, 0x44),
-            on_primary: Color32::WHITE,
-            accent: Color32::from_rgb(0x25, 0x63, 0xEB),
-            accent_hover: Color32::from_rgb(0x1D, 0x4E, 0xD8),
-            on_accent: Color32::WHITE,
-            bg: Color32::WHITE,
-            sidebar_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-            card: Color32::WHITE,
-            card_alt: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-            fg: Color32::from_rgb(0x0F, 0x17, 0x2A),
-            muted_fg: Color32::from_rgb(0x47, 0x55, 0x69),
-            muted_bg: Color32::from_rgb(0xF1, 0xF5, 0xF9),
-            recording_tint: Color32::from_rgb(0xFC, 0xF1, 0xF1),
-            border: Color32::from_rgb(0xE2, 0xE8, 0xF0),
-            accent_border: Color32::from_rgb(0xFA, 0xE4, 0xE4),
-            success: Color32::from_rgb(0x15, 0x80, 0x3D),
-            success_bg: Color32::from_rgb(0xEC, 0xFD, 0xF5),
-            warning: Color32::from_rgb(0xB4, 0x53, 0x09),
-            warning_bg: Color32::from_rgb(0xFF, 0xFB, 0xEB),
-            danger_bg: Color32::from_rgb(0xFE, 0xF2, 0xF2),
-        }
-    }
-
-    pub fn dark() -> Self {
-        Self {
-            primary: Color32::from_rgb(0xDC, 0x26, 0x26),
-            primary_hover: Color32::from_rgb(0xEF, 0x44, 0x44),
-            on_primary: Color32::WHITE,
-            accent: Color32::from_rgb(0x25, 0x63, 0xEB),
-            accent_hover: Color32::from_rgb(0x3B, 0x82, 0xF6),
-            on_accent: Color32::WHITE,
-            bg: Color32::from_rgb(0x0B, 0x11, 0x20),
-            sidebar_bg: Color32::from_rgb(0x0F, 0x17, 0x2A),
-            card: Color32::from_rgb(0x11, 0x18, 0x27),
-            card_alt: Color32::from_rgb(0x1E, 0x29, 0x3B),
-            fg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-            muted_fg: Color32::from_rgb(0x94, 0xA3, 0xB8),
-            muted_bg: Color32::from_rgb(0x1E, 0x29, 0x3B),
-            recording_tint: Color32::from_rgb(0x2C, 0x12, 0x15),
-            border: Color32::from_rgb(0x1E, 0x29, 0x3B),
-            accent_border: Color32::from_rgb(0x7F, 0x1D, 0x1D),
-            success: Color32::from_rgb(0x4A, 0xDE, 0x80),
-            success_bg: Color32::from_rgb(0x0F, 0x29, 0x1E),
-            warning: Color32::from_rgb(0xFB, 0xBF, 0x24),
-            warning_bg: Color32::from_rgb(0x2D, 0x21, 0x0A),
-            danger_bg: Color32::from_rgb(0x2C, 0x12, 0x15),
-        }
-    }
-
-    pub fn for_mode(dark: bool) -> Self {
-        if dark {
-            Self::dark()
-        } else {
-            Self::light()
-        }
-    }
-}
 
 // ============================================================================
 // Custom Vector Painter Icons (zero emojis!)
@@ -134,20 +32,11 @@ impl ThemeTokens {
 pub(crate) enum IconKind {
     Mic,
     Stop,
-    Waveform,
-    Models,
-    Settings,
     Download,
     Trash,
     Check,
     Copy,
-    Sun,
-    Moon,
-    Refresh,
     Alert,
-    Search,
-    Close,
-    Keyboard,
 }
 
 pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -201,47 +90,6 @@ pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: C
         IconKind::Stop => {
             let sq = Rect::from_center_size(c, Vec2::splat(s * 0.56));
             painter.rect_filled(sq, CornerRadius::same(3), color);
-        }
-        IconKind::Waveform => {
-            let heights = [0.28, 0.62, 0.90, 0.52, 0.34];
-            let spacing = s * 0.18;
-            let start_x = c.x - spacing * 2.0;
-            let bar_stroke = Stroke::new((s * 0.12).clamp(1.6, 2.6), color);
-            for (i, h) in heights.iter().enumerate() {
-                let x = start_x + i as f32 * spacing;
-                let half = s * 0.44 * h;
-                painter.line_segment(
-                    [Pos2::new(x, c.y - half), Pos2::new(x, c.y + half)],
-                    bar_stroke,
-                );
-            }
-        }
-        IconKind::Models => {
-            // Isometric cube
-            let r = s * 0.40;
-            let top = Pos2::new(c.x, c.y - r);
-            let bot = Pos2::new(c.x, c.y + r);
-            let dx = r * 0.866;
-            let dy = r * 0.5;
-            let tl = Pos2::new(c.x - dx, c.y - dy);
-            let tr = Pos2::new(c.x + dx, c.y - dy);
-            let bl = Pos2::new(c.x - dx, c.y + dy);
-            let br = Pos2::new(c.x + dx, c.y + dy);
-            painter.add(Shape::closed_line(vec![top, tr, br, bot, bl, tl], stroke));
-            painter.line_segment([tl, c], stroke);
-            painter.line_segment([tr, c], stroke);
-            painter.line_segment([c, bot], stroke);
-        }
-        IconKind::Settings => {
-            // Gear: inner circle + outer ring + 8 radial teeth
-            painter.circle_stroke(c, s * 0.16, stroke);
-            painter.circle_stroke(c, s * 0.30, stroke);
-            for i in 0..8 {
-                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let p1 = Pos2::new(c.x + a.cos() * s * 0.30, c.y + a.sin() * s * 0.30);
-                let p2 = Pos2::new(c.x + a.cos() * s * 0.43, c.y + a.sin() * s * 0.43);
-                painter.line_segment([p1, p2], stroke);
-            }
         }
         IconKind::Download => {
             // Down arrow + tray
@@ -327,56 +175,6 @@ pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: C
             painter.rect_stroke(back, CornerRadius::same(2), stroke, StrokeKind::Middle);
             painter.rect_stroke(front, CornerRadius::same(2), stroke, StrokeKind::Middle);
         }
-        IconKind::Sun => {
-            painter.circle_stroke(c, s * 0.18, stroke);
-            for i in 0..8 {
-                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let p1 = Pos2::new(c.x + a.cos() * s * 0.29, c.y + a.sin() * s * 0.29);
-                let p2 = Pos2::new(c.x + a.cos() * s * 0.42, c.y + a.sin() * s * 0.42);
-                painter.line_segment([p1, p2], stroke);
-            }
-        }
-        IconKind::Moon => {
-            // Crescent moon using two arcs
-            let r = s * 0.34;
-            let mut pts = Vec::with_capacity(17);
-            for i in 0..=16 {
-                let a = -0.35 * std::f32::consts::PI
-                    + (1.45 * std::f32::consts::PI) * (i as f32 / 16.0);
-                pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
-            }
-            let inner_c = Pos2::new(c.x + s * 0.14, c.y - s * 0.10);
-            let inner_r = s * 0.26;
-            for i in (0..=12).rev() {
-                let a = 0.20 * std::f32::consts::PI
-                    + (0.95 * std::f32::consts::PI) * (i as f32 / 12.0);
-                pts.push(Pos2::new(
-                    inner_c.x + inner_r * a.cos(),
-                    inner_c.y + inner_r * a.sin(),
-                ));
-            }
-            painter.add(Shape::closed_line(pts, stroke));
-        }
-        IconKind::Refresh => {
-            let r = s * 0.32;
-            let mut pts = Vec::with_capacity(15);
-            for i in 0..=14 {
-                let a = -0.15 * std::f32::consts::PI
-                    + (1.60 * std::f32::consts::PI) * (i as f32 / 14.0);
-                pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
-            }
-            painter.add(Shape::line(pts, stroke));
-            // Arrowhead at top-right
-            let tip = Pos2::new(c.x + r * 0.89, c.y - r * 0.45);
-            painter.add(Shape::line(
-                vec![
-                    Pos2::new(tip.x - s * 0.18, tip.y - s * 0.04),
-                    tip,
-                    Pos2::new(tip.x + s * 0.04, tip.y - s * 0.18),
-                ],
-                stroke,
-            ));
-        }
         IconKind::Alert => {
             let top = Pos2::new(c.x, c.y - s * 0.38);
             let bl = Pos2::new(c.x - s * 0.40, c.y + s * 0.34);
@@ -388,150 +186,12 @@ pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: C
             );
             painter.circle_filled(Pos2::new(c.x, c.y + s * 0.22), (s * 0.055).max(1.2), color);
         }
-        IconKind::Search => {
-            let lc = Pos2::new(c.x - s * 0.08, c.y - s * 0.08);
-            painter.circle_stroke(lc, s * 0.26, stroke);
-            painter.line_segment(
-                [
-                    Pos2::new(lc.x + s * 0.18, lc.y + s * 0.18),
-                    Pos2::new(c.x + s * 0.38, c.y + s * 0.38),
-                ],
-                stroke,
-            );
-        }
-        IconKind::Close => {
-            let d = s * 0.28;
-            painter.line_segment(
-                [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
-                stroke,
-            );
-        }
-        IconKind::Keyboard => {
-            let body = Rect::from_center_size(c, Vec2::new(s * 0.88, s * 0.58));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Middle);
-            let dot_r = (s * 0.045).max(1.0);
-            for row in [-0.10_f32, 0.03_f32] {
-                for col in [-0.26_f32, -0.09, 0.09, 0.26] {
-                    painter.circle_filled(
-                        Pos2::new(c.x + s * col, c.y + s * row),
-                        dot_r,
-                        color,
-                    );
-                }
-            }
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.20, c.y + s * 0.16),
-                    Pos2::new(c.x + s * 0.20, c.y + s * 0.16),
-                ],
-                stroke,
-            );
-        }
     }
 }
 
 pub(crate) fn draw_icon(ui: &mut Ui, size: f32, kind: IconKind, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_icon(ui.painter(), rect, kind, color);
-}
-
-// ============================================================================
-// Reusable Swiss Components
-// ============================================================================
-
-pub(crate) fn card_frame(t: &ThemeTokens) -> Frame {
-    Frame::new()
-        .fill(t.card)
-        .stroke(Stroke::new(1.0_f32, t.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(SPACE_MD as i8))
-}
-
-pub(crate) fn pill_badge(
-    ui: &mut Ui,
-    text: &str,
-    bg: Color32,
-    fg: Color32,
-    border: Option<Color32>,
-) {
-    let stroke = border
-        .map(|c| Stroke::new(1.0_f32, c))
-        .unwrap_or(Stroke::NONE);
-    Frame::new()
-        .fill(bg)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(TYPE_XS)
-                    .strong()
-                    .color(fg),
-            );
-        });
-}
-
-pub(crate) fn section_header(ui: &mut Ui, t: &ThemeTokens, title: &str, subtitle: &str) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = SPACE_XS;
-        ui.label(RichText::new(title).size(TYPE_XL).strong().color(t.fg));
-        ui.label(RichText::new(subtitle).size(TYPE_SM).color(t.muted_fg));
-    });
-}
-
-pub(crate) fn styled_action_button(
-    ui: &mut Ui,
-    icon: Option<IconKind>,
-    label: &str,
-    bg: Color32,
-    bg_hover: Color32,
-    fg: Color32,
-    border: Option<Color32>,
-    height: f32,
-) -> Response {
-    let font = FontId::proportional(TYPE_SM);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let icon_space = if icon.is_some() { 16.0 + 8.0 } else { 0.0 };
-    let width = galley.size().x + icon_space + 28.0;
-
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-
-    let fill = if response.hovered() || response.is_pointer_button_down_on() {
-        bg_hover
-    } else {
-        bg
-    };
-    let stroke = border
-        .map(|c| Stroke::new(1.0_f32, c))
-        .unwrap_or(Stroke::NONE);
-
-    ui.painter()
-        .rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
-
-    let content_w = galley.size().x + icon_space;
-    let start_x = rect.center().x - content_w * 0.5;
-    let cy = rect.center().y;
-
-    let text_x = if let Some(kind) = icon {
-        let icon_rect = Rect::from_center_size(Pos2::new(start_x + 8.0, cy), Vec2::splat(15.0));
-        paint_icon(ui.painter(), icon_rect, kind, fg);
-        start_x + 16.0 + 8.0
-    } else {
-        start_x
-    };
-
-    ui.painter().galley(
-        Pos2::new(text_x, cy - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-    response
 }
 
 // ============================================================================
@@ -721,10 +381,6 @@ impl VocalizeApp {
         self.controller.update_config(self.config.clone());
     }
 
-    pub(crate) fn sync_hotkey_config(&self) {
-        self.controller.update_config(self.config.clone());
-    }
-
     pub(crate) fn open_shortcut_capture(&mut self) {
         self.shortcut_capture = Some(ShortcutCaptureState {
             captured: None,
@@ -743,7 +399,6 @@ impl VocalizeApp {
         self.config.shortcut = shortcut;
         self.shortcut_capture = None;
         self.controller.set_hotkey_paused(false);
-        self.sync_hotkey_config();
         self.save_config();
         self.set_banner(format!("Global shortcut updated to {label}"), false);
     }
@@ -1199,7 +854,6 @@ impl eframe::App for VocalizeApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        let t = ThemeTokens::for_mode(self.dark_mode);
         let p = Palette::for_mode(self.dark_mode);
         self.show_title_bar(ctx, &p);
         self.show_notice(ctx, &p);
@@ -1215,10 +869,10 @@ impl eframe::App for VocalizeApp {
             .show(ctx, |ui| match self.active_section {
                 NavSection::Playground => playground::show(self, ui, &p),
                 NavSection::Models => models_view::show(self, ui, &p),
-                NavSection::Settings => settings_view::show(self, ui, &t),
+                NavSection::Settings => settings_view::show(self, ui, &p),
             });
 
-        settings_view::show_shortcut_capture_modal(self, ctx, &t);
+        settings_view::show_shortcut_capture_modal(self, ctx, &p);
 
         // Outline that the missing system frame would have drawn.
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "window_edge".into()))
