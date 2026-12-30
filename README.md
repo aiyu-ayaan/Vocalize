@@ -1,6 +1,6 @@
 # Vocalize
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](Cargo.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/aiyu-ayaan/Vocalize/master)](https://github.com/aiyu-ayaan/Vocalize/commits/master)
 ![Rust](https://img.shields.io/badge/language-Rust%202024-000000?logo=rust&logoColor=white)
 ![egui](https://img.shields.io/badge/UI-eframe%20%2F%20egui%200.31-2563EB)
@@ -101,6 +101,11 @@ Log out and back in for the `input` group change to take effect. You can verify 
 # Run in headless background daemon mode (global shortcut + pill HUD, no main window)
 ./run.sh --background
 
+# Enable automatic startup on login (Linux XDG autostart)
+./install-autostart.sh              # headless background mode (default)
+./install-autostart.sh --gui        # open main window on login
+./install-autostart.sh --uninstall  # remove from startup
+
 # Run debug build with verbose logs
 ./run.sh --debug
 
@@ -114,6 +119,6 @@ On first launch, open **Models** (or click **Download Required Models** in Playg
 
 ## License
 
-- **Vocalize**: [Apache License 2.0](Cargo.toml)
+- **Vocalize**: [Apache License 2.0](LICENSE)
 - **TinyASR (`crates/tinyasr` & model weights)**: [Apache License 2.0](crates/tinyasr/LICENSE) (`TelegramMessenger/TinyASR`)
 - **Silero VAD (`silero_vad.onnx`)**: MIT License
