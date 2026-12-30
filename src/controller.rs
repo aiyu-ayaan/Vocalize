@@ -442,9 +442,20 @@ fn supervisor_loop(
                                 && !modifiers_held.load(Ordering::Relaxed)
                                 && pending_injections.is_empty()
                             {
+                                // ONNX engines produce high-accuracy full-context interims, so
+                                // treat all completed words before the trailing word as confirmed
+                                // immediately instead of waiting for a second interim pass.
+                                let cur_words: Vec<String> =
+                                    interim.split_whitespace().map(str::to_string).collect();
+                                let confirm_ref: &[String] =
+                                    if active_engine == ModelEngine::TinyAsr {
+                                        &prev_interim_words
+                                    } else {
+                                        &cur_words
+                                    };
                                 let (append_text, added_words) = compute_stable_append(
                                     &live_typed_words,
-                                    &prev_interim_words,
+                                    confirm_ref,
                                     interim,
                                 );
                                 if !append_text.is_empty()
@@ -458,8 +469,7 @@ fn supervisor_loop(
                                 {
                                     live_typed_words.extend(added_words);
                                 }
-                                prev_interim_words =
-                                    interim.split_whitespace().map(str::to_string).collect();
+                                prev_interim_words = cur_words;
                             }
                         }
                         TranscriptEvent::AudioLevel(level) => {

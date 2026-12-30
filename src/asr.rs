@@ -410,12 +410,18 @@ fn run_onnx_worker(
         ..Default::default()
     };
 
-    const SPEECH_RMS_THRESHOLD: f32 = 0.015;
+    const SPEECH_RMS_THRESHOLD: f32 = 0.002;
     const INTERIM_MIN_SAMPLES: usize = (SAMPLE_RATE as usize) * 8 / 10; // 0.8 s
-    const INTERIM_STEP_SAMPLES: usize = SAMPLE_RATE as usize; // re-decode every ~1.0 s of new audio
-    const PAUSE_COMMIT_MS: u32 = 640; // commit phrase after ~640 ms silence
+    const INTERIM_STEP_SAMPLES: usize = (SAMPLE_RATE as usize) * 8 / 10; // re-decode every ~0.8 s
+    const PAUSE_COMMIT_MS: u32 = 700; // commit phrase after ~700 ms silence
     const MAX_CHUNK_SAMPLES: usize = (SAMPLE_RATE as usize) * 10; // cap chunk at 10 s for O(1) CPU
     const FRAME_MS: u32 = 40;
+
+    tracing::info!(
+        engine = ?cfg.engine,
+        live_streaming = cfg.live_streaming,
+        "ONNX worker listening"
+    );
 
     let mut recorded: Vec<f32> = Vec::with_capacity(SAMPLE_RATE as usize * 10);
     let mut spoke_in_chunk = false;
@@ -444,13 +450,18 @@ fn run_onnx_worker(
                     recorded.extend_from_slice(&f);
                 }
 
-                if cfg.live_streaming && spoke_in_chunk {
-                    let should_commit_phrase =
-                        silence_ms >= PAUSE_COMMIT_MS || recorded.len() >= MAX_CHUNK_SAMPLES;
+                if cfg.live_streaming && recorded.len() >= INTERIM_MIN_SAMPLES {
+                    let should_commit_phrase = (spoke_in_chunk && silence_ms >= PAUSE_COMMIT_MS)
+                        || recorded.len() >= MAX_CHUNK_SAMPLES;
                     if should_commit_phrase {
                         if let Ok(result) = model.transcribe(&recorded, &opts) {
                             let trimmed = result.text.trim();
                             if !trimmed.is_empty() {
+                                tracing::info!(
+                                    engine = ?cfg.engine,
+                                    chars = trimmed.len(),
+                                    "ONNX chunk commit"
+                                );
                                 let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
                             }
                         }
@@ -459,13 +470,16 @@ fn run_onnx_worker(
                         spoke_in_chunk = false;
                         silence_ms = 0;
                         samples_since_interim = 0;
-                    } else if recorded.len() >= INTERIM_MIN_SAMPLES
-                        && samples_since_interim >= INTERIM_STEP_SAMPLES
-                    {
+                    } else if samples_since_interim >= INTERIM_STEP_SAMPLES {
                         samples_since_interim = 0;
                         if let Ok(result) = model.transcribe(&recorded, &opts) {
                             let trimmed = result.text.trim();
                             if !trimmed.is_empty() {
+                                tracing::debug!(
+                                    engine = ?cfg.engine,
+                                    chars = trimmed.len(),
+                                    "ONNX live interim"
+                                );
                                 let _ = event_tx.send(TranscriptEvent::Interim(trimmed.to_string()));
                             }
                         }
@@ -482,12 +496,7 @@ fn run_onnx_worker(
     while std::time::Instant::now() < tail_deadline {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(frame) => {
-                if compute_rms(&frame) >= SPEECH_RMS_THRESHOLD {
-                    spoke_in_chunk = true;
-                }
-                recorded.extend_from_slice(&frame);
-            }
+            Ok(frame) => recorded.extend_from_slice(&frame),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -498,14 +507,10 @@ fn run_onnx_worker(
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Finalizing));
 
     while let Ok(frame) = sample_rx.try_recv() {
-        if compute_rms(&frame) >= SPEECH_RMS_THRESHOLD {
-            spoke_in_chunk = true;
-        }
         recorded.extend_from_slice(&frame);
     }
 
-    let has_final_audio =
-        !recorded.is_empty() && (!cfg.live_streaming || (spoke_in_chunk && recorded.len() >= 1600));
+    let has_final_audio = recorded.len() >= 1600;
 
     let transcribe_res = if has_final_audio {
         let dur_secs = recorded.len() as f32 / SAMPLE_RATE as f32;
