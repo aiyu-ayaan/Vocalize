@@ -500,9 +500,10 @@ fn show_transcript_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
         ui.add_space(SPACE_SM);
 
         // Editable committed transcript area
-        let interim_reserved = if !app.interim_transcript.is_empty()
-            || app.dictation_state == DictationState::Listening
-        {
+        let show_playground_live = app.active_target == DictationTarget::Playground
+            && (!app.interim_transcript.is_empty()
+                || app.dictation_state == DictationState::Listening);
+        let interim_reserved = if show_playground_live {
             68.0
         } else {
             8.0
@@ -519,9 +520,6 @@ fn show_transcript_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
                 let output = TextEdit::multiline(&mut app.committed_transcript)
                     .id(editor_id)
                     .font(FontId::proportional(TYPE_BASE))
-                    .hint_text(
-                        "Click Start Dictation or press your global shortcut to begin speaking...",
-                    )
                     .frame(true)
                     .desired_width(ui.available_width())
                     .min_size(Vec2::new(ui.available_width(), editor_height))
@@ -538,10 +536,8 @@ fn show_transcript_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
                 }
             });
 
-        // Distinct live streaming interim strip
-        if !app.interim_transcript.is_empty()
-            || app.dictation_state == DictationState::Listening
-        {
+        // Distinct live streaming interim strip (Playground dictation only)
+        if show_playground_live {
             ui.add_space(SPACE_SM);
             Frame::new()
                 .fill(t.recording_tint)

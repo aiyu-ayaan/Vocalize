@@ -132,7 +132,6 @@ pub(crate) fn apply_egui_visuals(ctx: &egui::Context, dark: bool) {
         Visuals::light()
     };
 
-    visuals.override_text_color = Some(t.fg);
     visuals.panel_fill = t.bg;
     visuals.window_fill = t.card;
     visuals.extreme_bg_color = t.card_alt;
@@ -195,6 +194,7 @@ pub(crate) enum IconKind {
     Alert,
     Search,
     Close,
+    Keyboard,
 }
 
 pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -457,6 +457,27 @@ pub(crate) fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: C
                 stroke,
             );
         }
+        IconKind::Keyboard => {
+            let body = Rect::from_center_size(c, Vec2::new(s * 0.88, s * 0.58));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            let dot_r = (s * 0.045).max(1.0);
+            for row in [-0.10_f32, 0.03_f32] {
+                for col in [-0.26_f32, -0.09, 0.09, 0.26] {
+                    painter.circle_filled(
+                        Pos2::new(c.x + s * col, c.y + s * row),
+                        dot_r,
+                        color,
+                    );
+                }
+            }
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.20, c.y + s * 0.16),
+                    Pos2::new(c.x + s * 0.20, c.y + s * 0.16),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -580,6 +601,12 @@ pub(crate) struct DownloadProgress {
     pub cancel: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ShortcutCaptureState {
+    pub captured: Option<crate::types::ShortcutConfig>,
+    pub super_key: bool,
+}
+
 pub struct VocalizeApp {
     pub(crate) paths: AppPaths,
     pub(crate) config: AppConfig,
@@ -605,6 +632,7 @@ pub struct VocalizeApp {
     pub(crate) committed_transcript: String,
     pub(crate) transcript_cursor_to_end: bool,
     pub(crate) interim_transcript: String,
+    pub(crate) last_spoken_snippet: String,
     pub(crate) detected_language: Option<String>,
     pub(crate) audio_level: f32,
     pub(crate) level_history: VecDeque<f32>,
@@ -613,6 +641,9 @@ pub struct VocalizeApp {
     // Hardware & Diagnostics
     pub(crate) input_devices: Vec<AudioDevice>,
     pub(crate) diagnostics: SystemDiagnostics,
+
+    // Interactive shortcut capture modal state
+    pub(crate) shortcut_capture: Option<ShortcutCaptureState>,
 
     // Transient UI feedback banner
     pub(crate) status_banner: Option<(String, bool)>,
@@ -670,12 +701,14 @@ impl VocalizeApp {
             committed_transcript: String::new(),
             transcript_cursor_to_end: false,
             interim_transcript: String::new(),
+            last_spoken_snippet: String::new(),
             detected_language: None,
             audio_level: 0.0,
             level_history,
             hotkey_warning,
             input_devices,
             diagnostics,
+            shortcut_capture: None,
             status_banner: None,
             status_banner_at: None,
         }
@@ -725,6 +758,29 @@ impl VocalizeApp {
 
     pub(crate) fn sync_hotkey_config(&self) {
         self.controller.update_config(self.config.clone());
+    }
+
+    pub(crate) fn open_shortcut_capture(&mut self) {
+        self.shortcut_capture = Some(ShortcutCaptureState {
+            captured: None,
+            super_key: false,
+        });
+        self.controller.set_hotkey_paused(true);
+    }
+
+    pub(crate) fn close_shortcut_capture(&mut self) {
+        self.shortcut_capture = None;
+        self.controller.set_hotkey_paused(false);
+    }
+
+    pub(crate) fn apply_captured_shortcut(&mut self, shortcut: crate::types::ShortcutConfig) {
+        let label = shortcut.display_label();
+        self.config.shortcut = shortcut;
+        self.shortcut_capture = None;
+        self.controller.set_hotkey_paused(false);
+        self.sync_hotkey_config();
+        self.save_config();
+        self.set_banner(format!("Global shortcut updated to {label}"), false);
     }
 
     pub(crate) fn active_model_info(&self) -> Option<&ModelInfo> {
@@ -817,6 +873,7 @@ impl VocalizeApp {
         }
         self.active_target = target;
         self.interim_transcript.clear();
+        self.last_spoken_snippet.clear();
         self.detected_language = None;
         self.controller.start_dictation(target);
     }
@@ -838,20 +895,25 @@ impl VocalizeApp {
                 }
                 ControllerEvent::Transcript(tev) => match tev {
                     TranscriptEvent::Interim(text) => {
-                        self.interim_transcript = text;
+                        if self.active_target == DictationTarget::Playground {
+                            self.interim_transcript = text;
+                        }
                     }
                     TranscriptEvent::Commit(text) => {
-                        let trimmed = text.trim();
-                        if !trimmed.is_empty() {
-                            if !self.committed_transcript.is_empty()
-                                && !self.committed_transcript.ends_with(char::is_whitespace)
-                            {
-                                self.committed_transcript.push(' ');
+                        if self.active_target == DictationTarget::Playground {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                if !self.committed_transcript.is_empty()
+                                    && !self.committed_transcript.ends_with(char::is_whitespace)
+                                {
+                                    self.committed_transcript.push(' ');
+                                }
+                                self.committed_transcript.push_str(trimmed);
+                                self.transcript_cursor_to_end = true;
+                                self.last_spoken_snippet = trimmed.to_string();
                             }
-                            self.committed_transcript.push_str(trimmed);
-                            self.transcript_cursor_to_end = true;
+                            self.interim_transcript.clear();
                         }
-                        self.interim_transcript.clear();
                     }
                     TranscriptEvent::AudioLevel(level) => {
                         let visual = (level * 3.2).clamp(0.0, 1.0);
@@ -868,6 +930,7 @@ impl VocalizeApp {
                         self.dictation_state = state;
                         if state == DictationState::Idle {
                             self.audio_level = 0.0;
+                            self.last_spoken_snippet.clear();
                         }
                     }
                     TranscriptEvent::Error(msg) => {
@@ -1185,8 +1248,11 @@ impl eframe::App for VocalizeApp {
         self.refresh_auto_theme_if_needed(ctx);
         self.poll_events();
 
-        // Keep UI responsive while listening or downloading (background hotkey runs in its own thread!)
-        if self.dictation_state != DictationState::Idle || !self.active_downloads.is_empty() {
+        // Keep UI responsive while listening, downloading, or capturing a shortcut
+        if self.dictation_state != DictationState::Idle
+            || !self.active_downloads.is_empty()
+            || self.shortcut_capture.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1259,5 +1325,7 @@ impl eframe::App for VocalizeApp {
                     NavSection::Settings => settings_view::show(self, ui, &t),
                 }
             });
+
+        settings_view::show_shortcut_capture_modal(self, ctx, &t);
     }
 }

@@ -1,12 +1,13 @@
 use super::{
-    IconKind, SPACE_MD, SPACE_SM, SPACE_XS, TYPE_BASE, TYPE_SM, TYPE_XS, ThemeTokens, VocalizeApp,
-    card_frame, draw_icon, pill_badge, section_header, styled_action_button,
+    IconKind, SPACE_MD, SPACE_SM, SPACE_XS, TYPE_BASE, TYPE_LG, TYPE_SM, TYPE_XS, ThemeTokens,
+    VocalizeApp, card_frame, draw_icon, pill_badge, section_header, styled_action_button,
 };
 use crate::hotkey;
 use crate::models::ModelManager;
-use crate::types::{HotkeyMode, InjectionMode, ThemePreference};
+use crate::types::{HotkeyMode, InjectionMode, ShortcutConfig, ThemePreference};
 use egui::{
-    Align, ComboBox, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Slider, Stroke, Ui,
+    Align, ComboBox, CornerRadius, Event, Frame, Id, Key, Layout, Margin, Modal, RichText,
+    ScrollArea, Slider, Stroke, Ui, Vec2,
 };
 
 pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
@@ -35,6 +36,7 @@ pub(crate) fn show(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
 
 fn show_shortcut_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
     let mut changed = false;
+    let mut open_capture = false;
 
     card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -47,6 +49,21 @@ fn show_shortcut_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
                     .color(t.fg),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if styled_action_button(
+                    ui,
+                    Some(IconKind::Keyboard),
+                    "Map Shortcut",
+                    t.accent,
+                    t.accent_hover,
+                    t.on_accent,
+                    None,
+                    30.0,
+                )
+                .on_hover_text("Open a pop-up window to press and map your own key combination")
+                .clicked()
+                {
+                    open_capture = true;
+                }
                 pill_badge(
                     ui,
                     &app.config.shortcut.display_label(),
@@ -159,9 +176,379 @@ fn show_shortcut_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
         }
     });
 
+    if open_capture {
+        app.open_shortcut_capture();
+    }
     if changed {
         app.sync_hotkey_config();
         app.save_config();
+    }
+}
+
+/// Maps an `egui::Key` pressed inside the shortcut capture modal to a canonical key name
+/// accepted by both Linux `evdev` (`hotkey::parse_key_name`) and Windows `parse_vk`.
+pub(crate) fn egui_key_to_name(key: Key) -> Option<&'static str> {
+    match key {
+        Key::Space => Some("Space"),
+        Key::A => Some("A"),
+        Key::B => Some("B"),
+        Key::C => Some("C"),
+        Key::D => Some("D"),
+        Key::E => Some("E"),
+        Key::F => Some("F"),
+        Key::G => Some("G"),
+        Key::H => Some("H"),
+        Key::I => Some("I"),
+        Key::J => Some("J"),
+        Key::K => Some("K"),
+        Key::L => Some("L"),
+        Key::M => Some("M"),
+        Key::N => Some("N"),
+        Key::O => Some("O"),
+        Key::P => Some("P"),
+        Key::Q => Some("Q"),
+        Key::R => Some("R"),
+        Key::S => Some("S"),
+        Key::T => Some("T"),
+        Key::U => Some("U"),
+        Key::V => Some("V"),
+        Key::W => Some("W"),
+        Key::X => Some("X"),
+        Key::Y => Some("Y"),
+        Key::Z => Some("Z"),
+        Key::Num0 => Some("0"),
+        Key::Num1 => Some("1"),
+        Key::Num2 => Some("2"),
+        Key::Num3 => Some("3"),
+        Key::Num4 => Some("4"),
+        Key::Num5 => Some("5"),
+        Key::Num6 => Some("6"),
+        Key::Num7 => Some("7"),
+        Key::Num8 => Some("8"),
+        Key::Num9 => Some("9"),
+        Key::F1 => Some("F1"),
+        Key::F2 => Some("F2"),
+        Key::F3 => Some("F3"),
+        Key::F4 => Some("F4"),
+        Key::F5 => Some("F5"),
+        Key::F6 => Some("F6"),
+        Key::F7 => Some("F7"),
+        Key::F8 => Some("F8"),
+        Key::F9 => Some("F9"),
+        Key::F10 => Some("F10"),
+        Key::F11 => Some("F11"),
+        Key::F12 => Some("F12"),
+        Key::Tab => Some("Tab"),
+        Key::Enter => Some("Enter"),
+        Key::Backspace => Some("Backspace"),
+        Key::Insert => Some("Insert"),
+        Key::Delete => Some("Delete"),
+        Key::Escape => Some("Escape"),
+        Key::Home => Some("Home"),
+        Key::End => Some("End"),
+        Key::PageUp => Some("PageUp"),
+        Key::PageDown => Some("PageDown"),
+        Key::ArrowUp => Some("ArrowUp"),
+        Key::ArrowDown => Some("ArrowDown"),
+        Key::ArrowLeft => Some("ArrowLeft"),
+        Key::ArrowRight => Some("ArrowRight"),
+        Key::Backtick => Some("Grave"),
+        Key::Minus => Some("Minus"),
+        Key::Equals => Some("Equal"),
+        Key::OpenBracket => Some("LeftBrace"),
+        Key::CloseBracket => Some("RightBrace"),
+        Key::Backslash => Some("Backslash"),
+        Key::Semicolon => Some("Semicolon"),
+        Key::Quote => Some("Apostrophe"),
+        Key::Comma => Some("Comma"),
+        Key::Period => Some("Dot"),
+        Key::Slash => Some("Slash"),
+        _ => None,
+    }
+}
+
+/// Returns true when a shortcut has no modifiers and uses a regular typing key.
+fn is_unmodified_typing_key(sc: &ShortcutConfig) -> bool {
+    if sc.ctrl || sc.alt || sc.shift || sc.super_key {
+        return false;
+    }
+    let k = sc.key.as_str();
+    let is_function_or_special = (k.starts_with('F') && k.len() >= 2 && k[1..].chars().all(|c| c.is_ascii_digit()))
+        || matches!(
+            k,
+            "Insert" | "Pause" | "ScrollLock" | "Home" | "End" | "PageUp" | "PageDown"
+        );
+    !is_function_or_special
+}
+
+/// Renders the interactive pop-up modal that lets the user press a keyboard combination
+/// to manually map their global shortcut.
+pub(crate) fn show_shortcut_capture_modal(
+    app: &mut VocalizeApp,
+    ctx: &egui::Context,
+    t: &ThemeTokens,
+) {
+    let Some(mut state) = app.shortcut_capture.clone() else {
+        return;
+    };
+
+    let mut should_cancel = false;
+    let mut should_save = false;
+
+    // Inspect keyboard events while the modal is open
+    let live_modifiers = ctx.input(|i| {
+        for ev in &i.events {
+            if let Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = ev
+            {
+                let any_mod = modifiers.ctrl || modifiers.alt || modifiers.shift || state.super_key;
+                if *key == Key::Escape && !any_mod {
+                    should_cancel = true;
+                    break;
+                }
+                if let Some(key_name) = egui_key_to_name(*key) {
+                    state.captured = Some(ShortcutConfig {
+                        ctrl: modifiers.ctrl,
+                        alt: modifiers.alt,
+                        shift: modifiers.shift,
+                        super_key: state.super_key,
+                        key: key_name.to_string(),
+                    });
+                }
+            }
+        }
+        i.modifiers
+    });
+
+    if should_cancel {
+        app.close_shortcut_capture();
+        return;
+    }
+
+    let modal_resp = Modal::new(Id::new("shortcut_capture_modal"))
+        .frame(
+            Frame::new()
+                .fill(t.card)
+                .stroke(Stroke::new(1.0_f32, t.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+
+            // Header
+            ui.horizontal(|ui| {
+                draw_icon(ui, 18.0, IconKind::Keyboard, t.accent);
+                ui.label(
+                    RichText::new("Map Global Shortcut")
+                        .size(TYPE_LG)
+                        .strong()
+                        .color(t.fg),
+                );
+            });
+
+            ui.add_space(SPACE_XS);
+            ui.label(
+                RichText::new("Press any key combination on your keyboard. Press Esc to cancel.")
+                    .size(TYPE_SM)
+                    .color(t.muted_fg),
+            );
+
+            ui.add_space(SPACE_MD);
+
+            // Key capture display box
+            let has_captured = state.captured.is_some();
+            let box_stroke = if has_captured {
+                Stroke::new(1.5_f32, t.accent)
+            } else {
+                Stroke::new(1.2_f32, t.border)
+            };
+
+            Frame::new()
+                .fill(t.card_alt)
+                .stroke(box_stroke)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(16, 22))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        if let Some(ref sc) = state.captured {
+                            ui.label(
+                                RichText::new(sc.display_label())
+                                    .size(20.0)
+                                    .monospace()
+                                    .strong()
+                                    .color(t.fg),
+                            );
+                            ui.add_space(SPACE_XS);
+                            ui.label(
+                                RichText::new("Press another key combo to replace, or click Save.")
+                                    .size(TYPE_XS)
+                                    .color(t.muted_fg),
+                            );
+                        } else {
+                            let mut held = Vec::new();
+                            if live_modifiers.ctrl {
+                                held.push("Ctrl");
+                            }
+                            if live_modifiers.alt {
+                                held.push("Alt");
+                            }
+                            if live_modifiers.shift {
+                                held.push("Shift");
+                            }
+                            if state.super_key {
+                                held.push("Super");
+                            }
+
+                            if held.is_empty() {
+                                ui.label(
+                                    RichText::new("Waiting for key press...")
+                                        .size(TYPE_BASE)
+                                        .strong()
+                                        .color(t.muted_fg),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("{} + ...", held.join(" + ")))
+                                        .size(20.0)
+                                        .monospace()
+                                        .strong()
+                                        .color(t.accent),
+                                );
+                            }
+                            ui.add_space(SPACE_XS);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Current: {}",
+                                    app.config.shortcut.display_label()
+                                ))
+                                .size(TYPE_XS)
+                                .color(t.muted_fg),
+                            );
+                        }
+                    });
+                });
+
+            ui.add_space(SPACE_SM);
+
+            // Optional Super modifier toggle (desktop compositors often intercept Super)
+            if ui
+                .checkbox(
+                    &mut state.super_key,
+                    "Include Super key (for desktops that intercept Super)",
+                )
+                .changed()
+            {
+                if let Some(ref mut sc) = state.captured {
+                    sc.super_key = state.super_key;
+                }
+            }
+
+            if let Some(ref sc) = state.captured {
+                if is_unmodified_typing_key(sc) {
+                    ui.add_space(SPACE_XS);
+                    Frame::new()
+                        .fill(t.warning_bg)
+                        .stroke(Stroke::new(1.0_f32, t.warning))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                draw_icon(ui, 14.0, IconKind::Alert, t.warning);
+                                ui.label(
+                                    RichText::new(
+                                        "Tip: Adding Ctrl, Alt, or Super prevents interfering with normal typing.",
+                                    )
+                                    .size(TYPE_XS)
+                                    .color(t.warning),
+                                );
+                            });
+                        });
+                }
+            }
+
+            ui.add_space(SPACE_MD);
+
+            // Footer buttons
+            ui.horizontal(|ui| {
+                if state.captured.is_some()
+                    && styled_action_button(
+                        ui,
+                        None,
+                        "Clear",
+                        t.card_alt,
+                        t.muted_bg,
+                        t.fg,
+                        Some(t.border),
+                        34.0,
+                    )
+                    .clicked()
+                {
+                    state.captured = None;
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
+
+                    let can_save = state.captured.is_some();
+                    if ui
+                        .add_enabled_ui(can_save, |ui| {
+                            styled_action_button(
+                                ui,
+                                Some(IconKind::Check),
+                                "Save Shortcut",
+                                if can_save { t.accent } else { t.muted_bg },
+                                if can_save { t.accent_hover } else { t.muted_bg },
+                                if can_save { t.on_accent } else { t.muted_fg },
+                                None,
+                                34.0,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        should_save = true;
+                    }
+
+                    if styled_action_button(
+                        ui,
+                        None,
+                        "Cancel",
+                        t.card_alt,
+                        t.muted_bg,
+                        t.fg,
+                        Some(t.border),
+                        34.0,
+                    )
+                    .clicked()
+                    {
+                        should_cancel = true;
+                    }
+                });
+            });
+        });
+
+    if modal_resp.should_close() {
+        should_cancel = true;
+    }
+
+    if should_save {
+        if let Some(sc) = state.captured {
+            app.apply_captured_shortcut(sc);
+            return;
+        }
+    }
+
+    if should_cancel {
+        app.close_shortcut_capture();
+    } else {
+        app.shortcut_capture = Some(state);
     }
 }
 
@@ -222,6 +609,27 @@ fn show_injection_card(app: &mut VocalizeApp, ui: &mut Ui, t: &ThemeTokens) {
             .changed()
         {
             changed = true;
+        }
+
+        ui.add_space(SPACE_XS);
+
+        if ui
+            .checkbox(
+                &mut app.config.live_typing,
+                "Live Typing — stream words directly at the focused cursor as you speak",
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        if app.config.live_typing {
+            ui.label(
+                RichText::new(
+                    "Note: Live Typing streams in real time when no OS modifiers (Ctrl/Alt/Super) are held — works best in Toggle mode or with a modifier-free shortcut (e.g. F9).",
+                )
+                .size(TYPE_XS)
+                .color(t.muted_fg),
+            );
         }
 
         ui.add_space(SPACE_SM);
@@ -569,4 +977,89 @@ fn diagnostic_row(ui: &mut Ui, t: &ThemeTokens, title: &str, ok: bool, detail: &
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_key_to_name_maps_common_and_special_keys() {
+        assert_eq!(egui_key_to_name(Key::Space), Some("Space"));
+        assert_eq!(egui_key_to_name(Key::V), Some("V"));
+        assert_eq!(egui_key_to_name(Key::Num9), Some("9"));
+        assert_eq!(egui_key_to_name(Key::F12), Some("F12"));
+        assert_eq!(egui_key_to_name(Key::ArrowUp), Some("ArrowUp"));
+        assert_eq!(egui_key_to_name(Key::Backtick), Some("Grave"));
+        assert_eq!(egui_key_to_name(Key::OpenBracket), Some("LeftBrace"));
+        assert_eq!(egui_key_to_name(Key::CloseBracket), Some("RightBrace"));
+
+        #[cfg(target_os = "linux")]
+        for key in [
+            Key::Space,
+            Key::A,
+            Key::Z,
+            Key::Num0,
+            Key::F1,
+            Key::F12,
+            Key::Tab,
+            Key::Enter,
+            Key::Backspace,
+            Key::Insert,
+            Key::Delete,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Backtick,
+            Key::Minus,
+            Key::Equals,
+            Key::OpenBracket,
+            Key::CloseBracket,
+            Key::Backslash,
+            Key::Semicolon,
+            Key::Quote,
+            Key::Comma,
+            Key::Period,
+            Key::Slash,
+        ] {
+            let name = egui_key_to_name(key).expect("key should map to name");
+            assert!(
+                hotkey::parse_key_name(name).is_some(),
+                "mapped key name '{}' failed to parse in evdev hotkey parser",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn unmodified_typing_key_detection() {
+        let bare_a = ShortcutConfig {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            super_key: false,
+            key: "A".to_string(),
+        };
+        assert!(is_unmodified_typing_key(&bare_a));
+
+        let bare_f9 = ShortcutConfig {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            super_key: false,
+            key: "F9".to_string(),
+        };
+        assert!(!is_unmodified_typing_key(&bare_f9));
+
+        let ctrl_a = ShortcutConfig {
+            ctrl: true,
+            ..bare_a
+        };
+        assert!(!is_unmodified_typing_key(&ctrl_a));
+    }
 }
