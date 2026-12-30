@@ -142,16 +142,20 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
         "end" => Some(KeyCode::KEY_END),
         "pageup" | "pgup" => Some(KeyCode::KEY_PAGEUP),
         "pagedown" | "pgdn" => Some(KeyCode::KEY_PAGEDOWN),
+        "up" | "arrowup" => Some(KeyCode::KEY_UP),
+        "down" | "arrowdown" => Some(KeyCode::KEY_DOWN),
+        "left" | "arrowleft" => Some(KeyCode::KEY_LEFT),
+        "right" | "arrowright" => Some(KeyCode::KEY_RIGHT),
         "capslock" | "caps" => Some(KeyCode::KEY_CAPSLOCK),
         "scrolllock" => Some(KeyCode::KEY_SCROLLLOCK),
-        "grave" | "`" => Some(KeyCode::KEY_GRAVE),
+        "grave" | "backtick" | "`" => Some(KeyCode::KEY_GRAVE),
         "minus" | "-" => Some(KeyCode::KEY_MINUS),
-        "equal" | "=" => Some(KeyCode::KEY_EQUAL),
-        "leftbrace" | "[" => Some(KeyCode::KEY_LEFTBRACE),
-        "rightbrace" | "]" => Some(KeyCode::KEY_RIGHTBRACE),
+        "equal" | "equals" | "=" => Some(KeyCode::KEY_EQUAL),
+        "leftbrace" | "openbracket" | "[" => Some(KeyCode::KEY_LEFTBRACE),
+        "rightbrace" | "closebracket" | "]" => Some(KeyCode::KEY_RIGHTBRACE),
         "backslash" | "\\" => Some(KeyCode::KEY_BACKSLASH),
         "semicolon" | ";" => Some(KeyCode::KEY_SEMICOLON),
-        "apostrophe" | "'" => Some(KeyCode::KEY_APOSTROPHE),
+        "apostrophe" | "quote" | "'" => Some(KeyCode::KEY_APOSTROPHE),
         "comma" | "," => Some(KeyCode::KEY_COMMA),
         "dot" | "period" | "." => Some(KeyCode::KEY_DOT),
         "slash" | "/" => Some(KeyCode::KEY_SLASH),
@@ -160,7 +164,7 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
 }
 
 /// Returns true if an evdev device looks like a physical keyboard (and not our own virtual device).
-fn is_keyboard_device(dev: &Device) -> bool {
+pub(crate) fn is_keyboard_device(dev: &Device) -> bool {
     if dev.name() == Some(VIRTUAL_KEYBOARD_NAME) {
         return false;
     }
@@ -261,6 +265,12 @@ impl HotkeyStateMachine {
         self.left_meta || self.right_meta
     }
 
+    /// Returns true if any OS-shortcut modifier (Ctrl, Alt, or Super) is held.
+    #[inline]
+    pub(crate) fn any_os_modifier_held(&self) -> bool {
+        self.ctrl() || self.alt() || self.super_key()
+    }
+
     fn update_modifier(&mut self, key: KeyCode, pressed: bool) -> bool {
         match key {
             KeyCode::KEY_LEFTCTRL => self.left_ctrl = pressed,
@@ -350,6 +360,7 @@ impl HotkeyListener {
     pub fn start(
         config: Arc<Mutex<ShortcutConfig>>,
         enabled: Arc<AtomicBool>,
+        modifiers_held: Arc<AtomicBool>,
         tx: Sender<HotkeyEvent>,
     ) -> Result<Self> {
         let mut keyboards = discover_keyboards();
@@ -388,12 +399,17 @@ impl HotkeyListener {
                                 for ev in events {
                                     if let EventSummary::Key(_, key_code, value) = ev.destructure()
                                     {
-                                        if let Some(hotkey_ev) = state.handle_key_event(
+                                        let hotkey_ev = state.handle_key_event(
                                             key_code,
                                             value,
                                             &cfg,
                                             is_enabled,
-                                        ) {
+                                        );
+                                        modifiers_held.store(
+                                            state.any_os_modifier_held(),
+                                            Ordering::Relaxed,
+                                        );
+                                        if let Some(hotkey_ev) = hotkey_ev {
                                             if tx.send(hotkey_ev).is_err() {
                                                 debug!("hotkey event channel closed; stopping listener");
                                                 return;
@@ -434,7 +450,7 @@ impl HotkeyListener {
                         last_rescan = Instant::now();
                     }
 
-                    thread::sleep(Duration::from_millis(10));
+                    thread::sleep(Duration::from_millis(2));
                 }
 
                 info!("global hotkey listener stopped");
@@ -613,6 +629,23 @@ mod tests {
     fn check_evdev_access_returns_non_empty_detail() {
         let (_ok, detail) = check_evdev_access();
         assert!(!detail.is_empty());
+    }
+
+    #[test]
+    fn state_machine_tracks_any_os_modifier_held() {
+        let mut sm = HotkeyStateMachine::new();
+        let cfg = ShortcutConfig::default();
+        assert!(!sm.any_os_modifier_held());
+        sm.handle_key_event(KeyCode::KEY_LEFTSHIFT, 1, &cfg, true);
+        assert!(!sm.any_os_modifier_held());
+        sm.handle_key_event(KeyCode::KEY_LEFTCTRL, 1, &cfg, true);
+        assert!(sm.any_os_modifier_held());
+        sm.handle_key_event(KeyCode::KEY_LEFTALT, 1, &cfg, true);
+        assert!(sm.any_os_modifier_held());
+        sm.handle_key_event(KeyCode::KEY_LEFTCTRL, 0, &cfg, true);
+        assert!(sm.any_os_modifier_held());
+        sm.handle_key_event(KeyCode::KEY_LEFTALT, 0, &cfg, true);
+        assert!(!sm.any_os_modifier_held());
     }
 }
 }

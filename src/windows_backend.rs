@@ -17,10 +17,12 @@ use windows_sys::Win32::Media::Audio::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, SendInput, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4,
-    VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_INSERT, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
-    VK_SHIFT, VK_SPACE, VK_TAB,
+    KEYEVENTF_UNICODE, SendInput, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
+    VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT,
+    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RCONTROL, VK_RETURN,
+    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 // ============================================================================
@@ -34,9 +36,29 @@ pub fn parse_vk(name: &str) -> Option<i32> {
         "TAB" => VK_TAB,
         "ENTER" | "RETURN" => VK_RETURN,
         "BACKSPACE" => VK_BACK,
-        "INSERT" => VK_INSERT,
+        "INSERT" | "INS" => VK_INSERT,
+        "DELETE" | "DEL" => VK_DELETE,
         "PAUSE" => VK_PAUSE,
         "ESCAPE" | "ESC" => VK_ESCAPE,
+        "HOME" => VK_HOME,
+        "END" => VK_END,
+        "PAGEUP" | "PGUP" => VK_PRIOR,
+        "PAGEDOWN" | "PGDN" => VK_NEXT,
+        "UP" | "ARROWUP" => VK_UP,
+        "DOWN" | "ARROWDOWN" => VK_DOWN,
+        "LEFT" | "ARROWLEFT" => VK_LEFT,
+        "RIGHT" | "ARROWRIGHT" => VK_RIGHT,
+        "GRAVE" | "BACKTICK" | "`" => VK_OEM_3,
+        "MINUS" | "-" => VK_OEM_MINUS,
+        "EQUAL" | "EQUALS" | "=" => VK_OEM_PLUS,
+        "LEFTBRACE" | "OPENBRACKET" | "[" => VK_OEM_4,
+        "RIGHTBRACE" | "CLOSEBRACKET" | "]" => VK_OEM_6,
+        "BACKSLASH" | "\\" => VK_OEM_5,
+        "SEMICOLON" | ";" => VK_OEM_1,
+        "APOSTROPHE" | "QUOTE" | "'" => VK_OEM_7,
+        "COMMA" | "," => VK_OEM_COMMA,
+        "DOT" | "PERIOD" | "." => VK_OEM_PERIOD,
+        "SLASH" | "/" => VK_OEM_2,
         "F1" => VK_F1,
         "F2" => VK_F2,
         "F3" => VK_F3,
@@ -79,6 +101,7 @@ impl WinHotkeyListener {
     pub fn start(
         config: Arc<Mutex<ShortcutConfig>>,
         enabled: Arc<AtomicBool>,
+        modifiers_held: Arc<AtomicBool>,
         tx: Sender<HotkeyEvent>,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -89,21 +112,23 @@ impl WinHotkeyListener {
             .spawn(move || {
                 let mut active = false;
                 while !stop_bg.load(Ordering::Relaxed) {
+                    let ctrl = is_vk_down(i32::from(VK_CONTROL))
+                        || is_vk_down(i32::from(VK_LCONTROL))
+                        || is_vk_down(i32::from(VK_RCONTROL));
+                    let alt = is_vk_down(i32::from(VK_MENU))
+                        || is_vk_down(i32::from(VK_LMENU))
+                        || is_vk_down(i32::from(VK_RMENU));
+                    let shift = is_vk_down(i32::from(VK_SHIFT))
+                        || is_vk_down(i32::from(VK_LSHIFT))
+                        || is_vk_down(i32::from(VK_RSHIFT));
+                    let super_k =
+                        is_vk_down(i32::from(VK_LWIN)) || is_vk_down(i32::from(VK_RWIN));
+                    modifiers_held.store(ctrl || alt || super_k, Ordering::Relaxed);
+
                     let is_enabled = enabled.load(Ordering::Relaxed);
                     let matched = if is_enabled {
                         let cfg = config.lock().map(|g| g.clone()).unwrap_or_default();
                         if let Some(trigger_vk) = parse_vk(&cfg.key) {
-                            let ctrl = is_vk_down(i32::from(VK_CONTROL))
-                                || is_vk_down(i32::from(VK_LCONTROL))
-                                || is_vk_down(i32::from(VK_RCONTROL));
-                            let alt = is_vk_down(i32::from(VK_MENU))
-                                || is_vk_down(i32::from(VK_LMENU))
-                                || is_vk_down(i32::from(VK_RMENU));
-                            let shift = is_vk_down(i32::from(VK_SHIFT))
-                                || is_vk_down(i32::from(VK_LSHIFT))
-                                || is_vk_down(i32::from(VK_RSHIFT));
-                            let super_k = is_vk_down(i32::from(VK_LWIN))
-                                || is_vk_down(i32::from(VK_RWIN));
                             let trig = is_vk_down(trigger_vk);
                             ctrl == cfg.ctrl
                                 && alt == cfg.alt
@@ -230,6 +255,39 @@ pub fn inject_text(text: &str, _mode: InjectionMode) -> Result<()> {
     };
     if sent == 0 {
         return Err(anyhow!("Win32 SendInput returned 0 events sent"));
+    }
+    Ok(())
+}
+
+pub fn apply_live_diff(backspaces: usize, suffix: &str) -> Result<()> {
+    if backspaces > 0 {
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(backspaces * 2);
+        for _ in 0..backspaces {
+            for flags in [0u32, KEYEVENTF_KEYUP] {
+                inputs.push(INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_BACK,
+                            wScan: 0,
+                            dwFlags: flags,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                });
+            }
+        }
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32,
+            );
+        }
+    }
+    if !suffix.is_empty() {
+        inject_text(suffix, InjectionMode::SmartAuto)?;
     }
     Ok(())
 }

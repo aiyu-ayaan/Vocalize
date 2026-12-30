@@ -1,17 +1,34 @@
+/// Computes the minimal `(backspaces, suffix_to_type)` edit to transform `already_typed`
+/// into `target` in place at the cursor.
+pub fn compute_live_diff<'a>(already_typed: &str, target: &'a str) -> (usize, &'a str) {
+    let mut common_chars = 0usize;
+    let mut common_bytes = 0usize;
+    for (a, b) in already_typed.chars().zip(target.chars()) {
+        if a != b {
+            break;
+        }
+        common_chars += 1;
+        common_bytes += b.len_utf8();
+    }
+    let backspaces = already_typed.chars().count().saturating_sub(common_chars);
+    (backspaces, &target[common_bytes..])
+}
+
 #[cfg(target_os = "linux")]
 mod linux_injector {
-use crate::hotkey::{check_evdev_access, VIRTUAL_KEYBOARD_NAME};
+use crate::hotkey::{check_evdev_access, is_keyboard_device, VIRTUAL_KEYBOARD_NAME};
 use crate::types::{InjectionMode, SystemDiagnostics};
 use anyhow::{anyhow, Context, Result};
 use evdev::uinput::VirtualDevice;
-use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
+use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode};
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 const UINPUT_PATH: &str = "/dev/uinput";
@@ -267,9 +284,20 @@ fn key_event(key: KeyCode, pressed: bool) -> InputEvent {
     InputEvent::new(EventType::KEY.0, key.code(), i32::from(pressed))
 }
 
+/// OS-shortcut modifier keys that must NEVER be physically held while emitting virtual keystrokes.
+const OS_MODIFIER_KEYS: &[KeyCode] = &[
+    KeyCode::KEY_LEFTCTRL,
+    KeyCode::KEY_RIGHTCTRL,
+    KeyCode::KEY_LEFTALT,
+    KeyCode::KEY_RIGHTALT,
+    KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTMETA,
+];
+
 /// System-wide text injector supporting direct Linux uinput typing and clipboard paste fallback.
 pub struct TextInjector {
     virtual_kb: Option<VirtualDevice>,
+    physical_kbs: Option<Vec<Device>>,
 }
 
 impl Default for TextInjector {
@@ -282,7 +310,59 @@ impl TextInjector {
     /// Creates a new `TextInjector`. The underlying uinput virtual keyboard is created lazily
     /// on first injection attempt.
     pub fn new() -> Self {
-        Self { virtual_kb: None }
+        Self {
+            virtual_kb: None,
+            physical_kbs: None,
+        }
+    }
+
+    /// Queries the Linux kernel (`EVIOCGKEY`) across all readable physical keyboards to check
+    /// whether Ctrl, Alt, or Super is physically held right now.
+    fn any_kernel_os_modifier_held(&mut self) -> bool {
+        let kbs = self.physical_kbs.get_or_insert_with(|| {
+            evdev::enumerate()
+                .filter_map(|(_, dev)| is_keyboard_device(&dev).then_some(dev))
+                .collect()
+        });
+        for dev in kbs.iter() {
+            if let Ok(state) = dev.get_key_state() {
+                if OS_MODIFIER_KEYS.iter().any(|&k| state.contains(k)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Blocks until neither the hotkey listener atomic nor the kernel reports Ctrl/Alt/Super held.
+    /// Returns an error if modifiers remain held past `timeout` so we NEVER emit a keystroke
+    /// that could trigger an OS shortcut (e.g. Ctrl+Alt+T or Ctrl+Alt+L).
+    fn wait_until_modifiers_clear(
+        &mut self,
+        modifiers_held: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let mut waited = false;
+        while modifiers_held.load(Ordering::Relaxed) || self.any_kernel_os_modifier_held() {
+            if start.elapsed() >= timeout {
+                return Err(anyhow!(
+                    "aborted text injection because Ctrl/Alt/Super remained physically held"
+                ));
+            }
+            waited = true;
+            thread::sleep(Duration::from_millis(10));
+        }
+        if waited {
+            // Brief settle delay so the display server finishes processing modifier key-up.
+            thread::sleep(Duration::from_millis(40));
+            if modifiers_held.load(Ordering::Relaxed) || self.any_kernel_os_modifier_held() {
+                return Err(anyhow!(
+                    "aborted text injection because Ctrl/Alt/Super was pressed again"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Lazily creates and returns the virtual uinput keyboard device.
@@ -310,33 +390,42 @@ impl TextInjector {
     }
 
     /// Types text directly as virtual keyboard events via uinput, skipping non-ASCII characters.
-    fn type_via_uinput(&mut self, text: &str) -> Result<()> {
-        let kb = self.ensure_virtual_keyboard()?;
+    /// Checks kernel modifier state before EVERY character so pressing Ctrl/Alt/Super mid-sentence
+    /// can never combine with an injected key to trigger an OS shortcut.
+    fn type_via_uinput(&mut self, text: &str, modifiers_held: &AtomicBool) -> Result<()> {
+        self.ensure_virtual_keyboard()?;
         for ch in text.chars() {
             let Some((key, shift)) = char_to_key(ch) else {
                 debug!(?ch, "skipping character not representable via direct uinput");
                 continue;
             };
 
+            self.wait_until_modifiers_clear(modifiers_held, Duration::from_secs(3))?;
+
+            let kb = self
+                .virtual_kb
+                .as_mut()
+                .expect("virtual_kb was initialized");
+
             if shift {
                 kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, true)])
                     .context("failed to emit shift press")?;
-                thread::sleep(Duration::from_millis(2));
+                thread::sleep(Duration::from_millis(3));
             }
 
             kb.emit(&[key_event(key, true)])
                 .context("failed to emit key press")?;
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(3));
             kb.emit(&[key_event(key, false)])
                 .context("failed to emit key release")?;
 
             if shift {
-                thread::sleep(Duration::from_millis(2));
+                thread::sleep(Duration::from_millis(3));
                 kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, false)])
                     .context("failed to emit shift release")?;
             }
 
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(3));
         }
         Ok(())
     }
@@ -402,7 +491,8 @@ impl TextInjector {
     }
 
     /// Sends `Ctrl+V` via uinput, falling back to `xdotool key ctrl+v` if uinput is unavailable.
-    fn send_ctrl_v(&mut self) -> Result<()> {
+    fn send_ctrl_v(&mut self, modifiers_held: &AtomicBool) -> Result<()> {
+        self.wait_until_modifiers_clear(modifiers_held, Duration::from_secs(3))?;
         match self.ensure_virtual_keyboard() {
             Ok(kb) => {
                 kb.emit(&[key_event(KeyCode::KEY_LEFTCTRL, true)])
@@ -442,38 +532,79 @@ impl TextInjector {
     }
 
     /// Copies `text` to the clipboard and triggers a `Ctrl+V` paste into the focused app.
-    fn inject_via_clipboard(&mut self, text: &str) -> Result<()> {
+    fn inject_via_clipboard(&mut self, text: &str, modifiers_held: &AtomicBool) -> Result<()> {
         self.copy_to_clipboard(text)?;
         // Allow clipboard ownership to settle before sending Ctrl+V.
         thread::sleep(Duration::from_millis(25));
-        self.send_ctrl_v()
+        self.send_ctrl_v(modifiers_held)
+    }
+
+    /// Erases `backspaces` characters via `KEY_BACKSPACE` and then types `suffix` via `uinput`.
+    /// Checks kernel modifier state before every keystroke so OS shortcuts cannot fire.
+    pub fn apply_live_diff(
+        &mut self,
+        backspaces: usize,
+        suffix: &str,
+        modifiers_held: &AtomicBool,
+    ) -> Result<()> {
+        if backspaces == 0 && suffix.is_empty() {
+            return Ok(());
+        }
+        self.ensure_virtual_keyboard()?;
+        for _ in 0..backspaces {
+            self.wait_until_modifiers_clear(modifiers_held, Duration::from_secs(2))?;
+            let kb = self
+                .virtual_kb
+                .as_mut()
+                .expect("virtual_kb was initialized");
+            kb.emit(&[key_event(KeyCode::KEY_BACKSPACE, true)])
+                .context("failed to emit backspace press")?;
+            thread::sleep(Duration::from_millis(2));
+            kb.emit(&[key_event(KeyCode::KEY_BACKSPACE, false)])
+                .context("failed to emit backspace release")?;
+            thread::sleep(Duration::from_millis(2));
+        }
+        if !suffix.is_empty() {
+            self.type_via_uinput(suffix, modifiers_held)?;
+        }
+        Ok(())
     }
 
     /// Injects `text` into the currently focused application using the requested `InjectionMode`.
-    pub fn inject_text(&mut self, text: &str, mode: InjectionMode) -> Result<()> {
+    pub fn inject_text(
+        &mut self,
+        text: &str,
+        mode: InjectionMode,
+        modifiers_held: &AtomicBool,
+    ) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
 
         match mode {
-            InjectionMode::DirectUinput => self.type_via_uinput(text),
-            InjectionMode::ClipboardPaste => self.inject_via_clipboard(text),
+            InjectionMode::DirectUinput => self.type_via_uinput(text, modifiers_held),
+            InjectionMode::ClipboardPaste => self.inject_via_clipboard(text, modifiers_held),
             InjectionMode::SmartAuto => {
+                // Always prefer direct uinput for all printable ASCII (regardless of length) so
+                // terminals and CLIs where Ctrl+V means image-paste or literal-next work cleanly.
                 let all_mappable_ascii =
                     text.is_ascii() && text.chars().all(|ch| char_to_key(ch).is_some());
                 if all_mappable_ascii {
-                    match self.type_via_uinput(text) {
+                    match self.type_via_uinput(text, modifiers_held) {
                         Ok(()) => Ok(()),
                         Err(err) => {
+                            if err.to_string().contains("remained physically held") {
+                                return Err(err);
+                            }
                             warn!(
                                 error = %err,
                                 "direct uinput injection failed; falling back to clipboard paste"
                             );
-                            self.inject_via_clipboard(text)
+                            self.inject_via_clipboard(text, modifiers_held)
                         }
                     }
                 } else {
-                    self.inject_via_clipboard(text)
+                    self.inject_via_clipboard(text, modifiers_held)
                 }
             }
         }
@@ -558,11 +689,37 @@ mod tests {
     #[test]
     fn inject_empty_text_is_noop() {
         let mut injector = TextInjector::new();
-        assert!(injector.inject_text("", InjectionMode::SmartAuto).is_ok());
-        assert!(injector.inject_text("", InjectionMode::DirectUinput).is_ok());
+        let mods = AtomicBool::new(false);
         assert!(injector
-            .inject_text("", InjectionMode::ClipboardPaste)
+            .inject_text("", InjectionMode::SmartAuto, &mods)
             .is_ok());
+        assert!(injector
+            .inject_text("", InjectionMode::DirectUinput, &mods)
+            .is_ok());
+        assert!(injector
+            .inject_text("", InjectionMode::ClipboardPaste, &mods)
+            .is_ok());
+    }
+
+    #[test]
+    fn compute_live_diff_handles_append_correction_and_noop() {
+        assert_eq!(crate::injector::compute_live_diff("", "hello"), (0, "hello"));
+        assert_eq!(
+            crate::injector::compute_live_diff("hello wor", "hello world"),
+            (0, "ld")
+        );
+        assert_eq!(
+            crate::injector::compute_live_diff("hello world", "hello world"),
+            (0, "")
+        );
+        assert_eq!(
+            crate::injector::compute_live_diff("hello worl", "Hello world. "),
+            (10, "Hello world. ")
+        );
+        assert_eq!(
+            crate::injector::compute_live_diff("cat sat", "cat ran"),
+            (3, "ran")
+        );
     }
 }
 }
@@ -591,7 +748,21 @@ impl TextInjector {
         Self
     }
 
-    pub fn inject_text(&mut self, text: &str, mode: crate::types::InjectionMode) -> anyhow::Result<()> {
+    pub fn inject_text(
+        &mut self,
+        text: &str,
+        mode: crate::types::InjectionMode,
+        _modifiers_held: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<()> {
         crate::windows_backend::inject_text(text, mode)
+    }
+
+    pub fn apply_live_diff(
+        &mut self,
+        backspaces: usize,
+        suffix: &str,
+        _modifiers_held: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<()> {
+        crate::windows_backend::apply_live_diff(backspaces, suffix)
     }
 }

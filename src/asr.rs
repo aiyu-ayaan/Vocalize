@@ -253,6 +253,25 @@ fn run_worker(
         }
     }
 
+    // Brief tail drain (~180 ms) after stop is requested so the final words still in the
+    // PipeWire/PulseAudio buffer are captured before killing the audio subprocess.
+    let tail_deadline = std::time::Instant::now() + Duration::from_millis(180);
+    while std::time::Instant::now() < tail_deadline {
+        drain_levels(&level_rx, event_tx);
+        match sample_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(frame) => {
+                if let Some(ref mut s) = session {
+                    let events = s.push(&frame);
+                    emit_tinyasr_events(events, event_tx);
+                } else {
+                    lid_buffer.extend_from_slice(&frame);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
     // Stop microphone capture before finalizing so no new frames arrive.
     capture.stop();
     drain_levels(&level_rx, event_tx);
