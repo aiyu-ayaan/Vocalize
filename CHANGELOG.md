@@ -1,3 +1,10 @@
+## v0.0.1-alpha.2 (2026-12-31)
+
+- docs: update README with release badge, download links, and build instructions
+- !patch(windows): copy packed WAVEINCAPSW.szPname before slicing
+- !patch(windows): fix MMSYSERR_NOERROR import path for Windows build
+- !patch(windows): fix ort-sys Windows build and gate release on Windows
+
 ## v0.0.1-alpha.1 (2026-12-31)
 
 - !alpha: track Cargo.lock for reproducible alpha release
