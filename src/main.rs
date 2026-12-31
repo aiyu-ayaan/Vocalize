@@ -1,3 +1,4 @@
+use crossbeam_channel::RecvTimeoutError;
 use tracing_subscriber::EnvFilter;
 use vocalize::config::{AppConfig, AppPaths};
 use vocalize::controller::BackgroundController;
@@ -31,13 +32,29 @@ fn main() -> eframe::Result<()> {
             config.shortcut.display_label(),
             config.active_model_id
         );
+        let config_file = paths.config_file();
+        let modified = || std::fs::metadata(&config_file).and_then(|m| m.modified()).ok();
+        let mut seen = modified();
         let controller = BackgroundController::start(paths, config);
         if let Some(warn) = &controller.hotkey_warning {
             tracing::warn!("Global hotkey warning: {warn}");
         }
         // Block forever receiving events so the process stays alive for global voice typing
-        while let Ok(ev) = controller.event_rx.recv() {
-            tracing::debug!("controller event: {ev:?}");
+        // The window only writes the config file, so reload it here when it changes.
+        loop {
+            match controller.event_rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(ev) => tracing::debug!("controller event: {ev:?}"),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let now = modified();
+            if now != seen {
+                seen = now;
+                match AppConfig::load_from(&config_file) {
+                    Ok(cfg) => controller.update_config(cfg),
+                    Err(err) => tracing::warn!("failed to reload config: {err:#}"),
+                }
+            }
         }
         return Ok(());
     }

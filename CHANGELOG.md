@@ -1,5 +1,6 @@
 ## v0.0.1-alpha.2 (2026-12-31)
 
+- fix: one shortcut listener across copies, faster startup, lower idle CPU
 - docs: update README with release badge, download links, and build instructions
 - !patch(windows): copy packed WAVEINCAPSW.szPname before slicing
 - !patch(windows): fix MMSYSERR_NOERROR import path for Windows build

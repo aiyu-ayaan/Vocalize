@@ -111,6 +111,12 @@ impl VocalizeApp {
         kit::install_fonts(&cc.egui_ctx);
         kit::apply_visuals(&cc.egui_ctx, dark_mode);
 
+        // Font scan and device probes are slow: run them beside the controller start.
+        let transcript = std::thread::spawn(transcript::Transcript::new);
+        let diagnostics = std::thread::spawn(|| {
+            injector::gather_diagnostics(audio::detect_audio_backend())
+        });
+
         let model_manager = ModelManager::new(paths.models_dir.clone());
         let catalog = models::catalog();
 
@@ -127,7 +133,6 @@ impl VocalizeApp {
         let hotkey_warning = controller.hotkey_warning.clone();
 
         let input_devices = audio::list_input_devices();
-        let diagnostics = injector::gather_diagnostics(audio::detect_audio_backend());
 
         let mut level_history = VecDeque::with_capacity(48);
         level_history.resize(48, 0.0);
@@ -151,7 +156,7 @@ impl VocalizeApp {
             dictation_target: DictationTarget::Playground,
             active_target: DictationTarget::Playground,
             committed_transcript: String::new(),
-            transcript: transcript::Transcript::new(),
+            transcript: transcript.join().expect("font loading thread panicked"),
             interim_transcript: String::new(),
             last_spoken_snippet: String::new(),
             detected_language: None,
@@ -159,7 +164,7 @@ impl VocalizeApp {
             level_history,
             hotkey_warning,
             input_devices,
-            diagnostics,
+            diagnostics: diagnostics.join().expect("diagnostics thread panicked"),
             shortcut_capture: None,
             status_banner: None,
             status_banner_at: None,

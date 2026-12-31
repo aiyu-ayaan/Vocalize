@@ -349,6 +349,19 @@ impl HotkeyStateMachine {
     }
 }
 
+/// Takes the lock that says "this process answers the global shortcut". The autostart daemon and an
+/// open window both listen, and without it one press would start two dictations.
+fn claim_hotkey(path: &std::path::Path) -> Option<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// Background evdev listener that watches Linux keyboard devices for the configured global shortcut.
 pub struct HotkeyListener {
     stop_flag: Arc<AtomicBool>,
@@ -372,6 +385,11 @@ impl HotkeyListener {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop_flag);
 
+        let lock_path = crate::config::AppPaths::resolve()?
+            .data_dir
+            .join("hotkey.lock");
+        let mut owner = claim_hotkey(&lock_path);
+
         let handle = thread::Builder::new()
             .name("vocalize-hotkey".to_string())
             .spawn(move || {
@@ -394,7 +412,12 @@ impl HotkeyListener {
                                     .lock()
                                     .map(|g| g.clone())
                                     .unwrap_or_default();
-                                let is_enabled = enabled.load(Ordering::Relaxed);
+                                // Take over once the process that held the shortcut has exited.
+                                if owner.is_none() {
+                                    owner = claim_hotkey(&lock_path);
+                                }
+                                let is_enabled =
+                                    enabled.load(Ordering::Relaxed) && owner.is_some();
 
                                 for ev in events {
                                     if let EventSummary::Key(_, key_code, value) = ev.destructure()
@@ -450,7 +473,7 @@ impl HotkeyListener {
                         last_rescan = Instant::now();
                     }
 
-                    thread::sleep(Duration::from_millis(2));
+                    thread::sleep(Duration::from_millis(10));
                 }
 
                 info!("global hotkey listener stopped");
@@ -483,6 +506,17 @@ impl Drop for HotkeyListener {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_one_claim_holds_the_hotkey() {
+        let path = std::env::temp_dir().join(format!("vocalize-TEST-{}.lock", std::process::id()));
+        let first = super::claim_hotkey(&path);
+        assert!(first.is_some());
+        assert!(super::claim_hotkey(&path).is_none());
+        drop(first);
+        assert!(super::claim_hotkey(&path).is_some());
+        let _ = std::fs::remove_file(path);
+    }
+
     use super::*;
 
     #[test]
