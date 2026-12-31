@@ -310,12 +310,12 @@ pub fn list_input_devices() -> Vec<AudioDevice> {
             waveInGetDevCapsW(idx as usize, &mut caps, size_of::<WAVEINCAPSW>() as u32)
         };
         if res == MMSYSERR_NOERROR {
-            let len = caps
-                .szPname
+            let sz_pname = caps.szPname;
+            let len = sz_pname
                 .iter()
                 .position(|&c| c == 0)
-                .unwrap_or(caps.szPname.len());
-            let name = String::from_utf16_lossy(&caps.szPname[..len]);
+                .unwrap_or(sz_pname.len());
+            let name = String::from_utf16_lossy(&sz_pname[..len]);
             devices.push(AudioDevice {
                 name: idx.to_string(),
                 description: name,
