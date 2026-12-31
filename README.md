@@ -8,6 +8,7 @@
 
 # Vocalize
 
+[![Release](https://img.shields.io/github/v/release/aiyu-ayaan/Vocalize?include_prereleases&label=release)](https://github.com/aiyu-ayaan/Vocalize/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/aiyu-ayaan/Vocalize/master)](https://github.com/aiyu-ayaan/Vocalize/commits/master)
 ![Rust](https://img.shields.io/badge/language-Rust%202024-000000?logo=rust&logoColor=white)
@@ -34,7 +35,6 @@ A local, on-device voice typing desktop application written in Rust, powered by 
 - **Zero-Focus-Steal Pill HUD**: Always-on-top bottom-center overlay (`GTK3 WindowType.POPUP` override-redirect on Linux) that follows the focused monitor across multi-display setups, showing pulsing state, live waveform, word count, and streaming text without stealing focus
 - **Dictate, Models & Settings UI**: Native `eframe`/`egui` desktop UI with custom title bar, sidebar navigation, Light/Dark system theme, one-click Hugging Face model downloads, `cosmic-text` multi-script shaping (Latin, Devanagari, Arabic/Urdu/Persian, Thai, CJK), and headless `--background` daemon mode
 
-Architecture docs: [`development/docs/ARCHITECTURE.md`](development/docs/ARCHITECTURE.md).
 UI design tokens: [`design-system/vocalize/MASTER.md`](design-system/vocalize/MASTER.md).
 
 ---
@@ -98,6 +98,22 @@ Tip: Set **Beam Width = 1 (Fast Greedy)** or lower **CPU Threads** in **Settings
 
 ## Getting Started
 
+### Download (Prebuilt Binaries)
+
+Prebuilt **Linux x86_64** (`.AppImage` and `.tar.gz`) and **Windows x86_64** (`.zip`) binaries are published on [GitHub Releases](https://github.com/aiyu-ayaan/Vocalize/releases).
+
+- **Linux x86_64 (AppImage installer, no root required)** — installs the AppImage, application menu entry, icon, and `vocalize` CLI into `~/.local`:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/aiyu-ayaan/Vocalize/master/scripts/install-linux.sh | sh -s -- --channel alpha
+  # Uninstall:
+  # curl -fsSL https://raw.githubusercontent.com/aiyu-ayaan/Vocalize/master/scripts/install-linux.sh | sh -s -- --uninstall
+  ```
+
+  Or download `Vocalize-<version>.AppImage` / `vocalize-v<version>-linux-x86_64.tar.gz` directly from [GitHub Releases](https://github.com/aiyu-ayaan/Vocalize/releases).
+
+- **Windows x86_64** — download `vocalize-v<version>-windows-x86_64.zip` from [GitHub Releases](https://github.com/aiyu-ayaan/Vocalize/releases), extract it, and run `vocalize.exe`.
+
 ### Prerequisites (Linux)
 
 - Rust toolchain (`cargo`, Rust 2024 edition)
@@ -120,18 +136,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 Log out and back in for the `input` group change to take effect. You can verify all permissions in **Settings -> System Diagnostics**.
 
-### Quick Install (Linux x86_64 AppImage)
-
-Installs the AppImage, application menu entry, icon, and `vocalize` CLI into `~/.local` (no root required):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/aiyu-ayaan/Vocalize/master/scripts/install-linux.sh | sh
-# Pre-release channels or uninstall:
-# ... | sh -s -- --channel alpha
-# ... | sh -s -- --uninstall
-```
-
-### Build & Run
+### Build & Run from Source
 
 ```bash
 # Build and run optimized release binary (recommended for fast TinyASR inference)
@@ -149,7 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/aiyu-ayaan/Vocalize/master/scripts/
 ./run.sh --debug
 
 # Run unit tests
-cargo test
+cargo test --locked
 ```
 
 On first launch, open **Models** to download your preferred language pack and `silero_vad.onnx`.
