@@ -270,13 +270,16 @@ jobs:
     needs: plan
     if: contains(fromJSON('["release","patch"]'), needs.plan.outputs.mode) && contains(needs.plan.outputs.targets, 'windows')
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release --locked
+        shell: pwsh
+        run: |
+          # Work around ort-sys 2.0.0-rc.12 copy-dylibs expecting examples/ and deps/ under target/release/build
+          New-Item -ItemType Directory -Force -Path target/release/build/examples, target/release/build/deps | Out-Null
+          cargo build --release --locked
       - name: Package zip
         shell: pwsh
         env:
@@ -285,6 +288,8 @@ jobs:
           $dir = "dist/vocalize-v$env:VERSION-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target/release/vocalize.exe, LICENSE, README.md $dir
+          Get-ChildItem -Path target/release, target/release/build -Filter *.dll -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName $dir -Force }
           Compress-Archive -Path $dir -DestinationPath "dist/vocalize-v$env:VERSION-windows-x86_64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
