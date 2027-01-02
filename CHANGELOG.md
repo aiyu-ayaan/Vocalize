@@ -1,3 +1,7 @@
+## v0.0.2 (2027-01-02)
+
+- !fix: dead shortcut, repeated words in live typing and silent microphone failures
+
 ## v0.0.1-alpha.2 (2026-12-31)
 
 - fix: one shortcut listener across copies, faster startup, lower idle CPU
