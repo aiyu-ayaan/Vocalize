@@ -2,7 +2,7 @@ use crate::asr::{DictationConfig, DictationHandle};
 use crate::config::{AppConfig, AppPaths};
 use crate::hotkey::HotkeyListener;
 use crate::hud::PillHudProcess;
-use crate::injector::{TextInjector, compute_commit_remainder, compute_stable_append};
+use crate::injector::{LiveTyper, TextInjector};
 use crate::models::ModelManager;
 use crate::theme;
 use crate::types::{
@@ -76,7 +76,8 @@ impl BackgroundController {
                     "Background global hotkey active: {}",
                     initial_config.shortcut.display_label()
                 );
-                (Some(listener), None)
+                let warning = listener.warning.clone();
+                (Some(listener), warning)
             }
             Err(err) => {
                 warn!("Global hotkey listener unavailable: {err:#}");
@@ -186,8 +187,7 @@ fn supervisor_loop(
     let mut hotkey_paused = false;
     let mut pending_injections: VecDeque<String> = VecDeque::new();
     let mut session_committed = String::new();
-    let mut live_typed_words: Vec<String> = Vec::new();
-    let mut prev_interim_words: Vec<String> = Vec::new();
+    let mut live_typer = LiveTyper::default();
 
     let start_session = |target: DictationTarget,
                          config: &AppConfig,
@@ -406,13 +406,11 @@ fn supervisor_loop(
                             dictation_state = *state;
                             if *state == DictationState::LoadingModel {
                                 session_committed.clear();
-                                live_typed_words.clear();
-                                prev_interim_words.clear();
+                                live_typer.clear();
                             } else if *state == DictationState::Idle {
                                 dictation_handle = None;
                                 session_committed.clear();
-                                live_typed_words.clear();
-                                prev_interim_words.clear();
+                                live_typer.clear();
                             }
                             let dark = theme::resolve_dark_mode(config.theme, None);
                             if show_hud || *state == DictationState::Idle {
@@ -421,6 +419,10 @@ fn supervisor_loop(
                         }
                         TranscriptEvent::Interim(text) => {
                             let interim = text.trim();
+                            if interim.is_empty() && active_engine != ModelEngine::TinyAsr {
+                                // A batch engine ended its phrase, perhaps without a commit.
+                                live_typer.clear();
+                            }
                             let combined = if session_committed.is_empty() {
                                 interim.to_string()
                             } else if interim.is_empty() {
@@ -447,19 +449,8 @@ fn supervisor_loop(
                                 // ONNX engines produce high-accuracy full-context interims, so
                                 // treat all completed words before the trailing word as confirmed
                                 // immediately instead of waiting for a second interim pass.
-                                let cur_words: Vec<String> =
-                                    interim.split_whitespace().map(str::to_string).collect();
-                                let confirm_ref: &[String] =
-                                    if active_engine == ModelEngine::TinyAsr {
-                                        &prev_interim_words
-                                    } else {
-                                        &cur_words
-                                    };
-                                let (append_text, added_words) = compute_stable_append(
-                                    &live_typed_words,
-                                    confirm_ref,
-                                    interim,
-                                );
+                                let (append_text, added_words) = live_typer
+                                    .interim(interim, active_engine != ModelEngine::TinyAsr);
                                 if !append_text.is_empty()
                                     && injector
                                         .inject_text(
@@ -469,9 +460,8 @@ fn supervisor_loop(
                                         )
                                         .is_ok()
                                 {
-                                    live_typed_words.extend(added_words);
+                                    live_typer.accept(added_words);
                                 }
-                                prev_interim_words = cur_words;
                             }
                         }
                         TranscriptEvent::AudioLevel(level) => {
@@ -489,19 +479,14 @@ fn supervisor_loop(
                                 }
                             }
                             if !trimmed.is_empty() && active_target == DictationTarget::SystemWide {
-                                let remainder = compute_commit_remainder(
-                                    &live_typed_words,
+                                let remainder = live_typer.commit(
                                     trimmed,
                                     config.trailing_space,
+                                    active_engine == ModelEngine::TinyAsr,
                                 );
-                                live_typed_words.clear();
-                                prev_interim_words.clear();
                                 if !remainder.is_empty() {
                                     pending_injections.push_back(remainder);
                                 }
-                            } else {
-                                live_typed_words.clear();
-                                prev_interim_words.clear();
                             }
                         }
                         _ => {}

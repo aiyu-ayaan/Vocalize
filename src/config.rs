@@ -101,9 +101,11 @@ impl AppConfig {
         }
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read config {}", path.display()))?;
-        let cfg: Self = serde_json::from_str(&raw)
-            .with_context(|| format!("failed to parse config {}", path.display()))?;
-        Ok(cfg)
+        serde_json::from_str(&raw).with_context(|| {
+            // The next save overwrites the file, so keep what the user had.
+            let _ = fs::copy(path, path.with_extension("json.bad"));
+            format!("failed to parse config {}", path.display())
+        })
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -128,6 +130,17 @@ mod tests {
         assert_eq!(cfg.shortcut.display_label(), "Ctrl + Alt + Space");
         assert!(cfg.global_shortcut_enabled);
         assert_eq!(cfg.active_model_id, "en-es-it-pt");
+    }
+
+    #[test]
+    fn unreadable_config_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("vocalize_TEST_bad_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, "{broken").unwrap();
+        assert!(AppConfig::load_from(&path).is_err());
+        assert_eq!(fs::read_to_string(dir.join("config.json.bad")).unwrap(), "{broken");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

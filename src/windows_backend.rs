@@ -96,6 +96,7 @@ pub fn check_hotkey_access() -> (bool, String) {
 pub struct WinHotkeyListener {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    pub warning: Option<String>,
 }
 
 impl WinHotkeyListener {
@@ -158,6 +159,7 @@ impl WinHotkeyListener {
         Ok(Self {
             stop,
             handle: Some(handle),
+            warning: None,
         })
     }
 

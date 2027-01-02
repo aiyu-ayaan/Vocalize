@@ -388,7 +388,6 @@ Gtk.main()
                         let _ = c.kill();
                         let _ = c.wait();
                     }
-                    self.failed = true;
                 }
             }
         }

@@ -1,8 +1,20 @@
 use crossbeam_channel::RecvTimeoutError;
 use tracing_subscriber::EnvFilter;
 use vocalize::config::{AppConfig, AppPaths};
-use vocalize::controller::BackgroundController;
+use vocalize::controller::{BackgroundController, ControllerEvent};
+use vocalize::types::TranscriptEvent;
 use vocalize::ui::VocalizeApp;
+
+/// Shows a problem on the desktop: without a window, the log is the only other place it appears.
+fn notify_problem(message: &str) {
+    tracing::warn!("{message}");
+    let message = message.to_owned();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("notify-send")
+            .args(["--app-name=Vocalize", "--icon=vocalize", "--", "Vocalize", &message])
+            .status();
+    });
+}
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
@@ -37,15 +49,23 @@ fn main() -> eframe::Result<()> {
         let mut seen = modified();
         let controller = BackgroundController::start(paths, config);
         if let Some(warn) = &controller.hotkey_warning {
-            tracing::warn!("Global hotkey warning: {warn}");
+            notify_problem(warn);
         }
         // Block forever receiving events so the process stays alive for global voice typing
         // The window only writes the config file, so reload it here when it changes.
         loop {
             match controller.event_rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(
+                    ControllerEvent::Notice { message, is_error: true }
+                    | ControllerEvent::Transcript(TranscriptEvent::Error(message)),
+                ) => notify_problem(&message),
                 Ok(ev) => tracing::debug!("controller event: {ev:?}"),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    notify_problem("Vocalize stopped unexpectedly. Start it again.");
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::process::exit(1);
+                }
             }
             let now = modified();
             if now != seen {
@@ -56,7 +76,6 @@ fn main() -> eframe::Result<()> {
                 }
             }
         }
-        return Ok(());
     }
 
     tracing::info!(

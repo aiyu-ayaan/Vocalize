@@ -1,10 +1,13 @@
 #[cfg(target_os = "linux")]
 mod linux_hotkey {
 use crate::types::{HotkeyEvent, ShortcutConfig};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use crossbeam_channel::Sender;
 use evdev::{Device, EventSummary, KeyCode};
+use std::collections::HashSet;
 use std::io::ErrorKind;
+use std::os::unix::fs::DirEntryExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -165,7 +168,8 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
 
 /// Returns true if an evdev device looks like a physical keyboard (and not our own virtual device).
 pub(crate) fn is_keyboard_device(dev: &Device) -> bool {
-    if dev.name() == Some(VIRTUAL_KEYBOARD_NAME) {
+    // `contains`: a grabbing tool re-exposes our keyboard under a prefixed name.
+    if dev.name().is_some_and(|n| n.contains(VIRTUAL_KEYBOARD_NAME)) {
         return false;
     }
     let Some(keys) = dev.supported_keys() else {
@@ -177,29 +181,45 @@ pub(crate) fn is_keyboard_device(dev: &Device) -> bool {
         && keys.contains(KeyCode::KEY_SPACE)
 }
 
-/// Discovers all readable keyboard devices under `/dev/input/event*`.
-fn discover_keyboards() -> Vec<Device> {
-    let mut keyboards = Vec::new();
-    for (path, dev) in evdev::enumerate() {
+/// Opens the keyboards that appeared under `/dev/input` since the last call.
+///
+/// Keyboards come and go while we run: Bluetooth reconnects, and tools that grab the physical
+/// keyboard (Handy, keyd) re-send every key through a virtual one created after we started.
+/// `seen` holds (path, inode) so a node that is reused by a new device is opened again.
+fn add_new_keyboards(seen: &mut HashSet<(PathBuf, u64)>, keyboards: &mut Vec<Device>) {
+    let Ok(dir) = std::fs::read_dir("/dev/input") else {
+        return;
+    };
+    let mut present = HashSet::new();
+    for entry in dir.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("event") {
+            continue;
+        }
+        let node = (entry.path(), entry.ino());
+        present.insert(node.clone());
+        if seen.contains(&node) {
+            continue;
+        }
+        // A fresh node is unreadable until udev sets its group; leave it unseen and retry.
+        let Ok(dev) = Device::open(&node.0) else {
+            present.remove(&node);
+            continue;
+        };
         if !is_keyboard_device(&dev) {
             continue;
         }
         if let Err(err) = dev.set_nonblocking(true) {
-            warn!(
-                path = %path.display(),
-                error = %err,
-                "failed to set keyboard device non-blocking"
-            );
+            warn!(path = %node.0.display(), error = %err, "failed to set keyboard non-blocking");
             continue;
         }
-        debug!(
-            path = %path.display(),
+        info!(
+            path = %node.0.display(),
             name = dev.name().unwrap_or("<unnamed>"),
-            "registered keyboard device for global hotkeys"
+            "listening for the shortcut on keyboard"
         );
         keyboards.push(dev);
     }
-    keyboards
+    *seen = present;
 }
 
 /// Checks whether any keyboard device under `/dev/input/event*` is readable by the current user.
@@ -286,6 +306,38 @@ impl HotkeyStateMachine {
         true
     }
 
+    /// Every key this state believes is down.
+    fn tracked_keys(&self) -> impl Iterator<Item = KeyCode> + use<> {
+        [
+            (self.left_ctrl, KeyCode::KEY_LEFTCTRL),
+            (self.right_ctrl, KeyCode::KEY_RIGHTCTRL),
+            (self.left_alt, KeyCode::KEY_LEFTALT),
+            (self.right_alt, KeyCode::KEY_RIGHTALT),
+            (self.left_shift, KeyCode::KEY_LEFTSHIFT),
+            (self.right_shift, KeyCode::KEY_RIGHTSHIFT),
+            (self.left_meta, KeyCode::KEY_LEFTMETA),
+            (self.right_meta, KeyCode::KEY_RIGHTMETA),
+        ]
+        .into_iter()
+        .filter_map(|(down, key)| down.then_some(key))
+        .chain(self.active_trigger)
+    }
+
+    /// Releases keys that are no longer down on any keyboard. A keyboard that disconnects with a
+    /// key pressed never reports the release, which would block the shortcut and all typing.
+    fn release_lost_keys(
+        &mut self,
+        is_down: impl Fn(KeyCode) -> bool,
+        config: &ShortcutConfig,
+        enabled: bool,
+    ) -> Option<HotkeyEvent> {
+        let mut released = None;
+        for key in self.tracked_keys().filter(|&key| !is_down(key)) {
+            released = released.or(self.handle_key_event(key, 0, config, enabled));
+        }
+        released
+    }
+
     fn required_modifiers_held(&self, config: &ShortcutConfig) -> bool {
         (!config.ctrl || self.ctrl())
             && (!config.alt || self.alt())
@@ -366,6 +418,8 @@ fn claim_hotkey(path: &std::path::Path) -> Option<std::fs::File> {
 pub struct HotkeyListener {
     stop_flag: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    /// Why the shortcut cannot work yet, for the UI.
+    pub warning: Option<String>,
 }
 
 impl HotkeyListener {
@@ -376,11 +430,11 @@ impl HotkeyListener {
         modifiers_held: Arc<AtomicBool>,
         tx: Sender<HotkeyEvent>,
     ) -> Result<Self> {
-        let mut keyboards = discover_keyboards();
-        if keyboards.is_empty() {
-            let (_, detail) = check_evdev_access();
-            return Err(anyhow!(detail));
-        }
+        let mut seen = HashSet::new();
+        let mut keyboards = Vec::new();
+        add_new_keyboards(&mut seen, &mut keyboards);
+        // Keep going without a keyboard: at login it may connect after us.
+        let warning = keyboards.is_empty().then(|| check_evdev_access().1);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop_flag);
@@ -399,10 +453,9 @@ impl HotkeyListener {
                 );
                 let mut state = HotkeyStateMachine::new();
                 let mut last_rescan = Instant::now();
-                let rescan_interval = Duration::from_secs(5);
+                let rescan_interval = Duration::from_secs(2);
 
                 while !stop_thread.load(Ordering::Relaxed) {
-                    let mut device_error = false;
                     let mut idx = 0;
 
                     while idx < keyboards.len() {
@@ -453,24 +506,31 @@ impl HotkeyListener {
                                 "keyboard device read failed; removing device"
                             );
                             keyboards.remove(idx);
-                            device_error = true;
                         } else {
                             idx += 1;
                         }
                     }
 
-                    if (device_error || keyboards.is_empty())
-                        && last_rescan.elapsed() >= rescan_interval
-                    {
-                        let rediscovered = discover_keyboards();
-                        if !rediscovered.is_empty() {
-                            info!(
-                                count = rediscovered.len(),
-                                "rediscovered keyboard devices"
-                            );
-                            keyboards = rediscovered;
-                        }
+                    if last_rescan.elapsed() >= rescan_interval {
+                        add_new_keyboards(&mut seen, &mut keyboards);
                         last_rescan = Instant::now();
+
+                        if state.tracked_keys().next().is_some() {
+                            let down: Vec<_> = keyboards
+                                .iter()
+                                .filter_map(|dev| dev.get_key_state().ok())
+                                .collect();
+                            let cfg = config.lock().map(|g| g.clone()).unwrap_or_default();
+                            let released = state.release_lost_keys(
+                                |key| down.iter().any(|keys| keys.contains(key)),
+                                &cfg,
+                                enabled.load(Ordering::Relaxed),
+                            );
+                            modifiers_held.store(state.any_os_modifier_held(), Ordering::Relaxed);
+                            if let Some(released) = released {
+                                let _ = tx.send(released);
+                            }
+                        }
                     }
 
                     thread::sleep(Duration::from_millis(10));
@@ -482,6 +542,7 @@ impl HotkeyListener {
         Ok(Self {
             stop_flag,
             handle: Some(handle),
+            warning,
         })
     }
 
@@ -657,6 +718,22 @@ mod tests {
             sm.handle_key_event(KeyCode::KEY_RIGHTCTRL, 0, &cfg, true),
             Some(HotkeyEvent::Released)
         );
+    }
+
+    #[test]
+    fn keys_of_a_disconnected_keyboard_are_released() {
+        let mut sm = HotkeyStateMachine::new();
+        let cfg = ShortcutConfig::default(); // Ctrl + Alt + Space
+        for key in [KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTALT, KeyCode::KEY_SPACE] {
+            sm.handle_key_event(key, 1, &cfg, true);
+        }
+        assert_eq!(sm.release_lost_keys(|_| true, &cfg, true), None);
+        assert!(sm.any_os_modifier_held());
+        assert_eq!(
+            sm.release_lost_keys(|_| false, &cfg, true),
+            Some(HotkeyEvent::Released)
+        );
+        assert_eq!(sm.tracked_keys().count(), 0);
     }
 
     #[test]

@@ -2,11 +2,12 @@ use crate::audio::{AudioCapture, SAMPLE_RATE, compute_rms};
 use crate::types::{DictationState, ModelEngine, TranscriptEvent};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use transcribe_rs::onnx::moonshine::{MoonshineModel, MoonshineVariant};
 use transcribe_rs::onnx::parakeet::ParakeetModel;
 use transcribe_rs::onnx::sense_voice::SenseVoiceModel;
@@ -15,6 +16,13 @@ use transcribe_rs::{SpeechModel, TranscribeOptions};
 
 /// Minimum buffered audio (~1.5 s) before running TinyLID auto-detection.
 const LID_MIN_SAMPLES: usize = (SAMPLE_RATE as usize) * 3 / 2;
+/// Speech wanted within that audio, and how long to wait for it.
+const LID_MIN_SPEECH: usize = SAMPLE_RATE as usize;
+const LID_MAX_SAMPLES: usize = (SAMPLE_RATE as usize) * 5;
+
+/// A working microphone sends a frame every 40 ms, also in silence. Bluetooth ones need a moment.
+const MIC_TIMEOUT: Duration = Duration::from_secs(5);
+const MIC_LOST: &str = "no sound from the microphone: check that it is connected, or choose another in Settings";
 
 /// Configuration for a live dictation session.
 #[derive(Debug, Clone)]
@@ -51,7 +59,12 @@ impl DictationHandle {
         let handle = std::thread::Builder::new()
             .name("vocalize-asr".to_string())
             .spawn(move || {
-                if let Err(err) = run_worker(cfg, &event_tx, &stop_for_worker) {
+                // Without the Idle event below, a panic would leave the shortcut dead until restart.
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    run_worker(cfg, &event_tx, &stop_for_worker)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("speech recognition crashed")));
+                if let Err(err) = result {
                     let _ = event_tx.send(TranscriptEvent::Error(format!("{err:#}")));
                 }
                 running_for_worker.store(false, Ordering::Release);
@@ -162,6 +175,13 @@ fn run_worker(
     }
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::LoadingModel));
 
+    // Capture first, so speech during the model load isn't lost.
+    let (sample_tx, sample_rx) = crossbeam_channel::unbounded::<Vec<f32>>();
+    let (level_tx, level_rx) = crossbeam_channel::bounded::<f32>(32);
+
+    let capture = AudioCapture::start(cfg.input_device.as_deref(), sample_tx, level_tx)
+        .context("failed to start audio capture")?;
+
     let threads = resolve_thread_count(cfg.threads);
 
     let mut models = tinyasr::Models::load_file(&cfg.asr_path, &cfg.vad_path)
@@ -222,27 +242,38 @@ fn run_worker(
         None
     };
 
-    let (sample_tx, sample_rx) = crossbeam_channel::unbounded::<Vec<f32>>();
-    let (level_tx, level_rx) = crossbeam_channel::bounded::<f32>(32);
-
-    let capture = AudioCapture::start(cfg.input_device.as_deref(), sample_tx, level_tx)
-        .context("failed to start audio capture")?;
-
     let _ = event_tx.send(TranscriptEvent::StateChanged(DictationState::Listening));
 
     let mut lid_buffer: Vec<f32> = Vec::new();
+    let mut lid_check_at = LID_MIN_SAMPLES;
+    let mut last_frame = Instant::now();
+    let mut mic_lost = false;
 
     while !stop_flag.load(Ordering::Acquire) {
         drain_levels(&level_rx, event_tx);
 
         match sample_rx.recv_timeout(Duration::from_millis(25)) {
             Ok(frame) => {
+                last_frame = Instant::now();
                 if let Some(ref mut s) = session {
                     let events = s.push(&frame);
                     emit_tinyasr_events(events, event_tx);
                 } else if let Some(ref lid) = lid_model {
                     lid_buffer.extend_from_slice(&frame);
-                    if lid_buffer.len() >= LID_MIN_SAMPLES {
+                    if lid_buffer.len() >= lid_check_at {
+                        // Judging silence would fix the wrong language for the whole session.
+                        let speech = lid
+                            .speech(&lid_buffer)
+                            .map_or(lid_buffer.len(), |speech| speech.len());
+                        if speech == 0 {
+                            lid_buffer.drain(..lid_buffer.len() - LID_MIN_SAMPLES / 2);
+                            lid_check_at = LID_MIN_SAMPLES;
+                            continue;
+                        }
+                        if speech < LID_MIN_SPEECH && lid_buffer.len() < LID_MAX_SAMPLES {
+                            lid_check_at = lid_buffer.len() + SAMPLE_RATE as usize / 4;
+                            continue;
+                        }
                         let detected = lid
                             .detect(&lid_buffer, &model_lang_refs)
                             .map(|(lang, _prob)| lang)
@@ -259,15 +290,18 @@ fn run_worker(
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) if last_frame.elapsed() < MIC_TIMEOUT => {}
+            Err(_) => {
+                mic_lost = true;
+                break;
+            }
         }
     }
 
     // Brief tail drain (~180 ms) after stop is requested so the final words still in the
     // PipeWire/PulseAudio buffer are captured before killing the audio subprocess.
-    let tail_deadline = std::time::Instant::now() + Duration::from_millis(180);
-    while std::time::Instant::now() < tail_deadline {
+    let tail_deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < tail_deadline {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(20)) {
             Ok(frame) => {
@@ -321,6 +355,7 @@ fn run_worker(
     let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
     let _ = event_tx.send(TranscriptEvent::AudioLevel(0.0));
 
+    anyhow::ensure!(!mic_lost, MIC_LOST);
     Ok(())
 }
 
@@ -416,6 +451,8 @@ fn run_onnx_worker(
     const PAUSE_COMMIT_MS: u32 = 700; // commit phrase after ~700 ms silence
     const MAX_CHUNK_SAMPLES: usize = (SAMPLE_RATE as usize) * 10; // cap chunk at 10 s for O(1) CPU
     const FRAME_MS: u32 = 40;
+    // Without live typing, still split long dictations: memory and decode time grow with length.
+    const LONG_CHUNK_SAMPLES: usize = (SAMPLE_RATE as usize) * 30;
 
     tracing::info!(
         engine = ?cfg.engine,
@@ -427,11 +464,14 @@ fn run_onnx_worker(
     let mut spoke_in_chunk = false;
     let mut silence_ms: u32 = 0;
     let mut samples_since_interim: usize = 0;
+    let mut last_frame = Instant::now();
+    let mut mic_lost = false;
 
     while !stop_flag.load(Ordering::Acquire) {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(25)) {
             Ok(frame) => {
+                last_frame = Instant::now();
                 // Drain any additional frames already buffered so audio stays caught up after inference.
                 let mut batch = vec![frame];
                 while let Ok(more) = sample_rx.try_recv() {
@@ -450,19 +490,39 @@ fn run_onnx_worker(
                     recorded.extend_from_slice(&f);
                 }
 
-                if cfg.live_streaming && recorded.len() >= INTERIM_MIN_SAMPLES {
-                    let should_commit_phrase = (spoke_in_chunk && silence_ms >= PAUSE_COMMIT_MS)
-                        || recorded.len() >= MAX_CHUNK_SAMPLES;
+                let (min_samples, max_samples) = if cfg.live_streaming {
+                    (INTERIM_MIN_SAMPLES, MAX_CHUNK_SAMPLES)
+                } else {
+                    (LONG_CHUNK_SAMPLES, LONG_CHUNK_SAMPLES * 2)
+                };
+                // These engines invent words for silence, so never decode a chunk without speech.
+                if !spoke_in_chunk {
+                    if recorded.len() >= max_samples {
+                        recorded.drain(..recorded.len() - INTERIM_MIN_SAMPLES / 2);
+                    }
+                    continue;
+                }
+                if recorded.len() >= min_samples {
+                    let should_commit_phrase =
+                        silence_ms >= PAUSE_COMMIT_MS || recorded.len() >= max_samples;
                     if should_commit_phrase {
-                        if let Ok(result) = model.transcribe(&recorded, &opts) {
-                            let trimmed = result.text.trim();
-                            if !trimmed.is_empty() {
-                                tracing::info!(
-                                    engine = ?cfg.engine,
-                                    chars = trimmed.len(),
-                                    "ONNX chunk commit"
-                                );
-                                let _ = event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+                        match model.transcribe(&recorded, &opts) {
+                            Ok(result) => {
+                                let trimmed = result.text.trim();
+                                if !trimmed.is_empty() {
+                                    tracing::info!(
+                                        engine = ?cfg.engine,
+                                        chars = trimmed.len(),
+                                        "ONNX chunk commit"
+                                    );
+                                    let _ =
+                                        event_tx.send(TranscriptEvent::Commit(trimmed.to_string()));
+                                }
+                            }
+                            Err(err) => {
+                                let _ = event_tx.send(TranscriptEvent::Error(format!(
+                                    "a phrase could not be transcribed: {err}"
+                                )));
                             }
                         }
                         let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
@@ -470,7 +530,7 @@ fn run_onnx_worker(
                         spoke_in_chunk = false;
                         silence_ms = 0;
                         samples_since_interim = 0;
-                    } else if samples_since_interim >= INTERIM_STEP_SAMPLES {
+                    } else if cfg.live_streaming && samples_since_interim >= INTERIM_STEP_SAMPLES {
                         samples_since_interim = 0;
                         if let Ok(result) = model.transcribe(&recorded, &opts) {
                             let trimmed = result.text.trim();
@@ -486,14 +546,17 @@ fn run_onnx_worker(
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) if last_frame.elapsed() < MIC_TIMEOUT => {}
+            Err(_) => {
+                mic_lost = true;
+                break;
+            }
         }
     }
 
     // Brief 180 ms tail drain so the final spoken words in the PipeWire buffer are captured.
-    let tail_deadline = std::time::Instant::now() + Duration::from_millis(180);
-    while std::time::Instant::now() < tail_deadline {
+    let tail_deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < tail_deadline {
         drain_levels(&level_rx, event_tx);
         match sample_rx.recv_timeout(Duration::from_millis(20)) {
             Ok(frame) => recorded.extend_from_slice(&frame),
@@ -542,7 +605,9 @@ fn run_onnx_worker(
 
     let _ = event_tx.send(TranscriptEvent::Interim(String::new()));
     let _ = event_tx.send(TranscriptEvent::AudioLevel(0.0));
-    transcribe_res
+    transcribe_res?;
+    anyhow::ensure!(!mic_lost, MIC_LOST);
+    Ok(())
 }
 
 fn drain_levels(level_rx: &Receiver<f32>, event_tx: &Sender<TranscriptEvent>) {

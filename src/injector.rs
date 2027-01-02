@@ -54,8 +54,8 @@ pub fn compute_commit_remainder(
     if already_typed.is_empty() {
         out.push_str(&final_words.join(" "));
     } else {
+        let typed_len = resume_index(already_typed, &final_words, already_typed.len());
         // Check if the last already-typed word gained trailing punctuation in the final commit.
-        let typed_len = already_typed.len();
         if let (Some(last_typed), Some(&corresponding)) =
             (already_typed.last(), final_words.get(typed_len - 1))
         {
@@ -88,13 +88,172 @@ pub fn compute_commit_remainder(
     out
 }
 
+fn same_word(a: &str, b: &str) -> bool {
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    bare(a) == bare(b)
+}
+
+/// Finds where `words` continues after `done`, for when a revision changed the number of words
+/// ("going to" -> "gonna"). Looks around `expected` for the last two words of `done`, then right
+/// beside it for the last one, and returns `expected` when neither is there.
+fn resume_index<A: AsRef<str>, B: AsRef<str>>(done: &[A], words: &[B], expected: usize) -> usize {
+    let ends_with = |count: usize, shifts: &[isize]| {
+        let tail = &done[done.len().checked_sub(count)?..];
+        shifts
+            .iter()
+            .filter_map(|&shift| expected.checked_add_signed(shift))
+            .filter(|&end| end >= count && end <= words.len())
+            .find(|&end| {
+                let found = &words[end - count..end];
+                tail.iter().zip(found).all(|(a, b)| same_word(a.as_ref(), b.as_ref()))
+            })
+    };
+    ends_with(2, &[0, -1, 1, -2, 2, -3, 3])
+        .or_else(|| ends_with(1, &[0, -1, 1]))
+        .unwrap_or(expected)
+}
+
+/// Tracks which words live typing has already put on screen, so none is typed twice or skipped.
+#[derive(Debug, Default)]
+pub struct LiveTyper {
+    typed: Vec<String>,
+    prev: Vec<String>,
+    /// `typed` was carried over from before the last commit and is not yet seen in the new text.
+    carried: bool,
+}
+
+impl LiveTyper {
+    /// Text to type now for an interim hypothesis, and its words for [`Self::accept`].
+    /// `confirmed`: the engine's interims are reliable, no second pass is needed.
+    pub fn interim(&mut self, text: &str, confirmed: bool) -> (String, Vec<String>) {
+        let cur: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        let mut out = self.drop_stale_carry(&cur);
+        if confirmed {
+            self.prev.clone_from(&cur);
+        }
+        let (append, added) = compute_stable_append(&self.typed, &self.prev, text);
+        out.push_str(&append);
+        self.prev = cur;
+        (out, added)
+    }
+
+    /// Records that the words returned by [`Self::interim`] were typed.
+    pub fn accept(&mut self, added: Vec<String>) {
+        self.typed.extend(added);
+    }
+
+    /// Text still to type for a finalized phrase.
+    ///
+    /// TinyASR often finalizes a sentence after words of the next one were already typed. With
+    /// `continues`, those words are kept as the start of the next phrase.
+    pub fn commit(&mut self, text: &str, trailing_space: bool, continues: bool) -> String {
+        let finals: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        if finals.is_empty() {
+            return String::new();
+        }
+        let mut out = self.drop_stale_carry(&finals);
+        self.prev.clear();
+        if continues && self.typed.len() > finals.len() {
+            let end = resume_index(&finals, &self.typed, finals.len());
+            if end < self.typed.len() {
+                self.typed.drain(..end);
+                self.carried = true;
+                return out;
+            }
+        }
+        out.push_str(&compute_commit_remainder(&self.typed, text, trailing_space));
+        self.typed.clear();
+        out
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Carried words that the new text does not contain were revised away; they must not hide
+    /// its first words. Returns the space that separates the two.
+    fn drop_stale_carry(&mut self, cur: &[String]) -> String {
+        if cur.is_empty() || !std::mem::take(&mut self.carried) {
+            return String::new();
+        }
+        if self.typed.iter().zip(cur).any(|(a, b)| same_word(a, b)) {
+            return String::new();
+        }
+        self.typed.clear();
+        " ".to_string()
+    }
+}
+
+#[cfg(test)]
+mod live_typer_tests {
+    use super::LiveTyper;
+
+    fn run(steps: &[(&str, bool)], continues: bool) -> String {
+        let mut typer = LiveTyper::default();
+        let mut screen = String::new();
+        for &(text, commit) in steps {
+            if commit {
+                screen += &typer.commit(text, true, continues);
+            } else {
+                let (out, added) = typer.interim(text, false);
+                screen += &out;
+                typer.accept(added);
+            }
+        }
+        screen
+    }
+
+    #[test]
+    fn words_typed_past_a_commit_are_not_repeated() {
+        let steps = [
+            ("for you. Ask what you", false),
+            ("for you. Ask what you can", false),
+            ("For you.", true),
+            ("Ask what you can do", false),
+            ("Ask what you can do for", false),
+            ("Ask what you can do for it.", true),
+        ];
+        assert_eq!(run(&steps, true), "for you. Ask what you can do for it. ");
+    }
+
+    #[test]
+    fn words_revised_away_do_not_hide_the_next_phrase() {
+        let steps = [
+            ("one two three four", false),
+            ("one two three four", false),
+            ("One two.", true),
+            ("Hello there.", true),
+        ];
+        assert_eq!(run(&steps, true), "one two three Hello there. ");
+        // A batch engine commits its whole chunk, so nothing may be carried over.
+        assert_eq!(run(&steps, false), "one two three Hello there. ");
+    }
+
+    #[test]
+    fn a_changed_word_count_neither_repeats_nor_skips() {
+        let steps = [
+            ("i am going to go home now", false),
+            ("i am going to go home now", false),
+            ("I am gonna go home now please.", true),
+        ];
+        assert_eq!(run(&steps, true), "i am going to go home now please. ");
+
+        let steps = [
+            ("the mover or our big", false),
+            ("the mover or our big", false),
+            ("The mover, our sophisticated module.", true),
+        ];
+        assert_eq!(run(&steps, true), "the mover or our sophisticated module. ");
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux_injector {
 use crate::hotkey::{check_evdev_access, is_keyboard_device, VIRTUAL_KEYBOARD_NAME};
 use crate::types::{InjectionMode, SystemDiagnostics};
 use anyhow::{anyhow, Context, Result};
 use evdev::uinput::VirtualDevice;
-use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode};
+use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode, LedCode};
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -393,19 +552,26 @@ impl TextInjector {
     /// Queries the Linux kernel (`EVIOCGKEY`) across all readable physical keyboards to check
     /// whether Ctrl, Alt, or Super is physically held right now.
     fn any_kernel_os_modifier_held(&mut self) -> bool {
-        let kbs = self.physical_kbs.get_or_insert_with(|| {
+        self.physical_keyboards().iter().any(|dev| {
+            dev.get_key_state()
+                .is_ok_and(|state| OS_MODIFIER_KEYS.iter().any(|&k| state.contains(k)))
+        })
+    }
+
+    fn physical_keyboards(&mut self) -> &[Device] {
+        self.physical_kbs.get_or_insert_with(|| {
             evdev::enumerate()
                 .filter_map(|(_, dev)| is_keyboard_device(&dev).then_some(dev))
                 .collect()
-        });
-        for dev in kbs.iter() {
-            if let Ok(state) = dev.get_key_state() {
-                if OS_MODIFIER_KEYS.iter().any(|&k| state.contains(k)) {
-                    return true;
-                }
-            }
-        }
-        false
+        })
+    }
+
+    /// With Caps Lock on, the desktop swaps the case of our letters too.
+    fn caps_lock_on(&mut self) -> bool {
+        self.physical_keyboards().iter().any(|dev| {
+            dev.get_led_state()
+                .is_ok_and(|leds| leds.contains(LedCode::LED_CAPSL))
+        })
     }
 
     /// Blocks until neither the hotkey listener atomic nor the kernel reports Ctrl/Alt/Super held.
@@ -417,24 +583,14 @@ impl TextInjector {
         timeout: Duration,
     ) -> Result<()> {
         let start = Instant::now();
-        let mut waited = false;
         while modifiers_held.load(Ordering::Relaxed) || self.any_kernel_os_modifier_held() {
             if start.elapsed() >= timeout {
                 return Err(anyhow!(
                     "aborted text injection because Ctrl/Alt/Super remained physically held"
                 ));
             }
-            waited = true;
-            thread::sleep(Duration::from_millis(10));
-        }
-        if waited {
-            // Brief settle delay so the display server finishes processing modifier key-up.
+            // Long enough for the display server to finish processing the modifier key-up.
             thread::sleep(Duration::from_millis(40));
-            if modifiers_held.load(Ordering::Relaxed) || self.any_kernel_os_modifier_held() {
-                return Err(anyhow!(
-                    "aborted text injection because Ctrl/Alt/Super was pressed again"
-                ));
-            }
         }
         Ok(())
     }
@@ -466,9 +622,17 @@ impl TextInjector {
     /// Types text directly as virtual keyboard events via uinput, skipping non-ASCII characters.
     /// Checks kernel modifier state before EVERY character so pressing Ctrl/Alt/Super mid-sentence
     /// can never combine with an injected key to trigger an OS shortcut.
-    fn type_via_uinput(&mut self, text: &str, modifiers_held: &AtomicBool) -> Result<()> {
+    /// On error, `typed` is the number of bytes of `text` that were already typed.
+    fn type_via_uinput(
+        &mut self,
+        text: &str,
+        modifiers_held: &AtomicBool,
+        typed: &mut usize,
+    ) -> Result<()> {
         self.ensure_virtual_keyboard()?;
-        for ch in text.chars() {
+        let caps_lock = self.caps_lock_on();
+        for (at, ch) in text.char_indices() {
+            *typed = at;
             let Some((key, shift)) = char_to_key(ch) else {
                 debug!(?ch, "skipping character not representable via direct uinput");
                 continue;
@@ -476,31 +640,33 @@ impl TextInjector {
 
             self.wait_until_modifiers_clear(modifiers_held, Duration::from_secs(3))?;
 
-            let kb = self
-                .virtual_kb
-                .as_mut()
-                .expect("virtual_kb was initialized");
-
-            if shift {
-                kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, true)])
-                    .context("failed to emit shift press")?;
-                thread::sleep(Duration::from_millis(2));
+            if let Err(err) = self.tap(key, shift ^ (caps_lock && ch.is_ascii_alphabetic())) {
+                // Closing the device makes the kernel release any key it still holds down.
+                self.virtual_kb = None;
+                return Err(err).context("failed to emit keystroke");
             }
-
-            kb.emit(&[key_event(key, true)])
-                .context("failed to emit key press")?;
-            thread::sleep(Duration::from_millis(2));
-            kb.emit(&[key_event(key, false)])
-                .context("failed to emit key release")?;
-
-            if shift {
-                thread::sleep(Duration::from_millis(2));
-                kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, false)])
-                    .context("failed to emit shift release")?;
-            }
-
-            thread::sleep(Duration::from_millis(2));
         }
+        Ok(())
+    }
+
+    fn tap(&mut self, key: KeyCode, shift: bool) -> std::io::Result<()> {
+        let kb = self
+            .virtual_kb
+            .as_mut()
+            .expect("virtual_kb was initialized");
+        let pause = || thread::sleep(Duration::from_millis(2));
+        if shift {
+            kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, true)])?;
+            pause();
+        }
+        kb.emit(&[key_event(key, true)])?;
+        pause();
+        kb.emit(&[key_event(key, false)])?;
+        if shift {
+            pause();
+            kb.emit(&[key_event(KeyCode::KEY_LEFTSHIFT, false)])?;
+        }
+        pause();
         Ok(())
     }
 
@@ -639,7 +805,7 @@ impl TextInjector {
             thread::sleep(Duration::from_millis(2));
         }
         if !suffix.is_empty() {
-            self.type_via_uinput(suffix, modifiers_held)?;
+            self.type_via_uinput(suffix, modifiers_held, &mut 0)?;
         }
         Ok(())
     }
@@ -656,7 +822,7 @@ impl TextInjector {
         }
 
         match mode {
-            InjectionMode::DirectUinput => self.type_via_uinput(text, modifiers_held),
+            InjectionMode::DirectUinput => self.type_via_uinput(text, modifiers_held, &mut 0),
             InjectionMode::ClipboardPaste => self.inject_via_clipboard(text, modifiers_held),
             InjectionMode::SmartAuto => {
                 // Always prefer direct uinput for all printable ASCII (regardless of length) so
@@ -664,7 +830,8 @@ impl TextInjector {
                 let all_mappable_ascii =
                     text.is_ascii() && text.chars().all(|ch| char_to_key(ch).is_some());
                 if all_mappable_ascii {
-                    match self.type_via_uinput(text, modifiers_held) {
+                    let mut typed = 0;
+                    match self.type_via_uinput(text, modifiers_held, &mut typed) {
                         Ok(()) => Ok(()),
                         Err(err) => {
                             if err.to_string().contains("remained physically held") {
@@ -674,7 +841,7 @@ impl TextInjector {
                                 error = %err,
                                 "direct uinput injection failed; falling back to clipboard paste"
                             );
-                            self.inject_via_clipboard(text, modifiers_held)
+                            self.inject_via_clipboard(&text[typed..], modifiers_held)
                         }
                     }
                 } else {
